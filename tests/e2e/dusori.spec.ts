@@ -1422,6 +1422,74 @@ test('filters the source shelf, follows the reading trail, and anchors a selecte
   await expectNoSeriousA11yViolations(page);
 });
 
+test('keeps an overlapping quote unanchored after reopening the note', async ({ page }) => {
+  await createBrowserWorkspace(page);
+  await createTopic(page);
+  await openSources(page);
+  const title = 'Overlap notice';
+  const source = '📌 very very very soon';
+  await page.getByLabel('Source title').fill(title);
+  await page.getByLabel('Source text').fill(`# ${title}\n\n${source}`);
+  await page.getByRole('button', { name: 'Save source' }).click();
+
+  const cases = [
+    { quote: 'very very', state: 'unanchored', label: 'Quote kept, anchor needs attention' },
+    { quote: 'very very soon', state: 'anchored', label: 'Quote anchor verified' },
+  ];
+  const savedNotes = new Map<string, string>();
+  for (const { quote, state, label } of cases) {
+    await openSources(page);
+    const shelf = page.getByRole('list', { name: 'Saved sources' });
+    await shelf.getByRole('button', { name: title, exact: true }).click();
+    const reader = page.getByRole('article', { name: 'Reading room' });
+    const passage = reader.getByText(source, { exact: true });
+    const selected = await passage.evaluate((paragraph, text) => {
+      const node = paragraph.firstChild;
+      const start = node?.textContent?.lastIndexOf(text) ?? -1;
+      const selection = window.getSelection();
+      if (!node || start < 0 || !selection) throw new Error('Quote fixture is not selectable.');
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + text.length);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return selection.toString();
+    }, quote);
+    expect(selected).toBe(quote);
+    const action = reader.getByRole('button', { name: 'Quote selection in a note' });
+    await expect(action).toBeEnabled();
+    await action.click();
+
+    const editor = page.getByLabel('Markdown note');
+    await expect(editor).toBeVisible();
+    const commentary = `Learner note: review the ${state} passage.`;
+    await editor.fill(`${await editor.inputValue()}\n\n${commentary}\n`);
+    await page.getByRole('button', { name: 'Save note' }).click();
+    await expect(editor).toBeHidden();
+    const url = new URL(page.url());
+    const path = url.searchParams.get('path');
+    expect(url.searchParams.get('view')).toBe('note');
+    if (!path?.startsWith('Topics/ai-fundamentals/Notes/')) throw new Error('No saved note URL.');
+    expect(savedNotes.has(path)).toBe(false);
+    const saved = await waitForWorkspaceFile(page, path);
+    expect(saved.split('\n')).toContain(`> ${quote}`);
+    expect(saved).toContain(commentary);
+    savedNotes.set(path, saved);
+
+    await page.reload();
+    const status = page.locator('.annotation-anchor-status');
+    await expect(status.getByText(label, { exact: true })).toBeVisible();
+    await expect(status).toHaveAttribute('data-state', state);
+    await expect(status).toHaveAttribute('aria-live', 'polite');
+    const note = page.locator('.note-sheet');
+    await expect(note.locator('blockquote')).toHaveText(quote);
+    await expect(note.getByText(commentary, { exact: true })).toBeVisible();
+  }
+  for (const [path, saved] of savedNotes) {
+    expect(await readWorkspaceFile(page, path)).toBe(saved);
+  }
+});
+
 test('legacy claims on a URL reference never appear as quoted evidence', async ({ page }) => {
   await createBrowserWorkspace(page);
   await createTopic(page);
