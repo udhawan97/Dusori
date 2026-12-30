@@ -127,6 +127,71 @@ describe('source-grounded annotations', () => {
     ).toEqual({ status: 'stale' });
   });
 
+  it('does not verify the first of two overlapping selections, even in older notes', async () => {
+    const sourceContent = '📌 very very very soon';
+    const exact = 'very very';
+    const sourceContentHash = 'a'.repeat(64);
+    const input = {
+      sourceContent,
+      sourceContentHash,
+      recordedSourceContentHash: sourceContentHash,
+    };
+    const locator = await buildSourceQuoteLocator({ exact, sourceContent, sourceContentHash });
+    const bare = {
+      exact,
+      normalizationVersion: locator.normalizationVersion,
+      normalizedContentSha256: locator.normalizedContentSha256,
+    };
+    const inferred = { ...bare, prefix: '📌 ', suffix: ' very soon' };
+    const legacy = { ...inferred, start: 2, end: 11 };
+
+    expect(locator).toEqual(bare);
+    for (const saved of [bare, inferred, legacy]) {
+      expect(await resolveSourceQuoteLocator({ ...input, locator: saved })).toEqual({
+        status: 'unanchored',
+      });
+    }
+    expect(
+      await resolveSourceQuoteLocator({ ...input, locator: legacy, sourceContent: 'Edited' }),
+    ).toEqual({ status: 'stale' });
+  });
+
+  it('counts overlapping context matches without losing a distinct match elsewhere', async () => {
+    const sourceContent = 'aaaa X aa';
+    const sourceContentHash = 'b'.repeat(64);
+    const input = {
+      sourceContent,
+      sourceContentHash,
+      recordedSourceContentHash: sourceContentHash,
+    };
+    const locator = await buildSourceQuoteLocator({
+      exact: 'aa',
+      sourceContent,
+      sourceContentHash,
+    });
+
+    expect(
+      await resolveSourceQuoteLocator({ ...input, locator: { ...locator, suffix: 'a' } }),
+    ).toEqual({ status: 'unanchored' });
+    expect(
+      await resolveSourceQuoteLocator({ ...input, locator: { ...locator, prefix: ' X ' } }),
+    ).toEqual({ status: 'anchored', method: 'context', start: 7, end: 9 });
+  });
+
+  it('rejects saved context that splits a Unicode character at the quote boundary', async () => {
+    const sourceContent = '😀a x a';
+    const sourceContentHash = 'c'.repeat(64);
+    const locator = await buildSourceQuoteLocator({ exact: 'a', sourceContent, sourceContentHash });
+    expect(
+      await resolveSourceQuoteLocator({
+        locator: { ...locator, prefix: '\ude00' },
+        sourceContent,
+        sourceContentHash,
+        recordedSourceContentHash: sourceContentHash,
+      }),
+    ).toEqual({ status: 'unanchored' });
+  });
+
   it('uses normalized Unicode for positions while retaining the selected quote spelling', async () => {
     const sourceContent = 'A Cafe\u0301 example keeps its local spelling.';
     const sourceContentHash = 'f'.repeat(64);
