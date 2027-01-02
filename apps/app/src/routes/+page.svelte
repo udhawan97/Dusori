@@ -112,6 +112,7 @@
   import {
     annotationSourcePath,
     buildSourceQuoteLocator,
+    matchesQuotedPassage,
     normalizeSelectedPassage,
     parseSourceAnnotationMetadata,
     resolveSourceQuoteLocator,
@@ -137,10 +138,11 @@
   let noteDraft = '';
   let noteDraftOriginal = '';
   let noteDrafts: NoteDrafts = {};
-  let annotationAnchorStatus: {
+  type AnchorStatus = {
     message: string;
-    state: 'anchored' | 'stale' | 'unanchored';
-  } | null = null;
+    state: 'anchored' | 'stale' | 'unanchored' | 'mismatch';
+  };
+  let annotationAnchorStatus: AnchorStatus | null = null;
   let editingNote = false;
   let editableNote = false;
   let newNoteTitle = '';
@@ -739,16 +741,33 @@
     if (!storage) return;
     const content = (await storage.read(path))?.content ?? '';
     if (!commitNavigation({ documentPath: path, kind: 'open', view: 'note' }, record)) return;
-    noteContent = content;
-    annotationAnchorStatus = await inspectAnnotationAnchor(content);
+    await displayNote(content);
     await refreshReadingSources(path);
   }
 
-  async function inspectAnnotationAnchor(
-    content: string,
-  ): Promise<{ message: string; state: 'anchored' | 'stale' | 'unanchored' } | null> {
+  async function displayNote(content: string): Promise<void> {
+    const path = notePath;
+    noteContent = content;
+    annotationAnchorStatus = null;
+    // Verification can fail after a write has already succeeded.
+    const result = await inspectAnnotationAnchor(content).catch((): AnchorStatus => ({
+      message:
+        'Dusori could not verify this quote. Check that the source is readable and reopen the note.',
+      state: 'mismatch',
+    }));
+    if (notePath === path && noteContent === content) annotationAnchorStatus = result;
+  }
+
+  async function inspectAnnotationAnchor(content: string): Promise<AnchorStatus | null> {
     const metadata = parseSourceAnnotationMetadata(content);
     if (!storage || !metadata?.locator) return null;
+    if (!matchesQuotedPassage(content, metadata.locator.exact)) {
+      return {
+        message:
+          'The quoted passage could not be matched to the saved text. Check the wording and formatting against the source.',
+        state: 'mismatch',
+      };
+    }
     const source = await storage.read(metadata.sourcePath);
     if (!source) {
       return {
@@ -876,7 +895,7 @@
       const result = await proposeMarkdownUpdate(storage!, selectedSlug, relativePath, noteDraft);
       if ('proposalPath' in result) {
         conflict = result;
-        noteContent = result.currentContent;
+        await displayNote(result.currentContent);
         stopEditingNote();
         status = 'An external edit stayed active. Review the proposed note before accepting it.';
         await tick();
@@ -893,8 +912,7 @@
         new Date(),
         `- Saved an explicit edit to [[../../../${relativePath.replace(/\.md$/u, '')}]].`,
       );
-      noteContent = noteDraft;
-      annotationAnchorStatus = await inspectAnnotationAnchor(noteDraft);
+      await displayNote(noteDraft);
       stopEditingNote();
       status = 'Note saved locally and recorded in the update log.';
     });
@@ -906,10 +924,9 @@
       const created = await createNote(storage!, selectedSlug, newNoteTitle);
       newNoteTitle = '';
       if (!commitNavigation({ documentPath: created.path, kind: 'open', view: 'note' })) return;
-      noteContent = created.content;
+      await displayNote(created.content);
       noteDraft = created.content;
       noteDraftOriginal = created.content;
-      annotationAnchorStatus = null;
       editingNote = true;
       status = 'Note created. Add the first useful idea, then save it.';
     });
@@ -976,10 +993,9 @@
         activityWarning = ' The note was saved, but thread activity could not be updated.';
       }
       if (!commitNavigation({ documentPath: created.path, kind: 'open', view: 'note' })) return;
-      noteContent = created.content;
+      await displayNote(created.content);
       noteDraft = created.content;
       noteDraftOriginal = created.content;
-      annotationAnchorStatus = await inspectAnnotationAnchor(created.content);
       editingNote = true;
       status = passage
         ? `Quoted passage and source context saved locally. Add what it changes, then save your note.${activityWarning}`
@@ -1005,7 +1021,7 @@
       // The proof is only convincing if its result is on screen: show the note the proposal
       // concerns, then bring the diff and its accept action into view.
       if (!commitNavigation({ documentPath: firstNotePath, kind: 'open', view: 'note' })) return;
-      noteContent = (await storage!.read(firstNotePath))?.content ?? externallyEdited;
+      await displayNote((await storage!.read(firstNotePath))?.content ?? externallyEdited);
       if ('proposalPath' in result) conflict = result;
       status = 'External content stayed in place. Dusori wrote a separate proposal and update log.';
     });
@@ -1054,7 +1070,7 @@
         })
       )
         return;
-      noteContent = current.content;
+      await displayNote(current.content);
       conflict = {
         currentContent: current.content,
         currentContentHash: current.hash,
@@ -1103,7 +1119,7 @@
         'accepted',
         now,
       );
-      noteContent = pending.proposalContent;
+      await displayNote(pending.proposalContent);
       conflict = null;
       artifactRevision += 1;
       learningRevision += 1;
@@ -1903,7 +1919,9 @@
                   <strong>
                     {annotationAnchorStatus.state === 'anchored'
                       ? 'Quote anchor verified'
-                      : 'Quote kept, anchor needs attention'}
+                      : annotationAnchorStatus.state === 'mismatch'
+                        ? 'Quote needs review'
+                        : 'Quote kept, anchor needs attention'}
                   </strong>
                   <p>{annotationAnchorStatus.message}</p>
                 </aside>
@@ -2989,6 +3007,7 @@
     border-color: var(--color-accent-text);
   }
 
+  .annotation-anchor-status[data-state='mismatch'],
   .annotation-anchor-status[data-state='stale'],
   .annotation-anchor-status[data-state='unanchored'] {
     border-color: var(--color-muted);

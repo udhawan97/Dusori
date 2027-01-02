@@ -1,5 +1,7 @@
 import { citationIdentifierText, sha256, type SourceRecord } from '@dusori/core';
 
+import { parseMarkdown } from './markdown.js';
+
 export type SourceShelfFilter = 'all' | 'evidence' | 'references';
 
 export interface SourcePassage {
@@ -191,6 +193,44 @@ export function parseSourceAnnotationMetadata(content: string): SourceAnnotation
   } catch {
     return { sourceContentHash, sourcePath };
   }
+}
+
+/** Only the generated quote section can establish what the note still quotes. */
+export function matchesQuotedPassage(content: string, exact: string): boolean {
+  const { children } = parseMarkdown(content);
+  function containsQuote(block: (typeof children)[number]): boolean {
+    return (
+      block.type === 'blockquote' ||
+      (block.type === 'list' && block.children.some((item) => item.children.some(containsQuote)))
+    );
+  }
+
+  let quoteIndex = -1;
+  for (const [index, node] of children.entries()) {
+    if (index !== quoteIndex && containsQuote(node)) return false;
+    if (node.type !== 'heading' || node.depth !== 2 || node.children.length !== 1) continue;
+    const label = node.children[0];
+    if (label?.type !== 'text') continue;
+    if (label.value === 'Annotation') break;
+    if (label.value === 'Quoted passage') {
+      if (quoteIndex !== -1) return false;
+      quoteIndex = index + 1;
+    }
+  }
+  const quote = children[quoteIndex];
+  if (quote?.type !== 'blockquote') return false;
+  const paragraphs: string[] = [];
+  for (const block of quote.children) {
+    if (
+      block.type !== 'paragraph' ||
+      block.children.length !== 1 ||
+      block.children[0]?.type !== 'text'
+    ) {
+      return false;
+    }
+    paragraphs.push(block.children[0].value);
+  }
+  return normalizeSourceText(paragraphs.join('\n\n')) === exact;
 }
 
 function pageAt(

@@ -5,6 +5,7 @@ import {
   annotationSourcePath,
   buildSourceQuoteLocator,
   filterSavedSources,
+  matchesQuotedPassage,
   normalizeSelectedPassage,
   parseSourceAnnotationMetadata,
   resolveSourceQuoteLocator,
@@ -101,6 +102,32 @@ describe('source-grounded annotations', () => {
       sourceContentHash: 'c'.repeat(64),
       sourcePath: sources[0]!.path,
     });
+  });
+
+  it('compares the complete quoted passage separately from commentary', () => {
+    const exact = 'Café\nopens\n\nin May.';
+    const quote = '> Cafe\u0301\n> opens\n> \n> in May.';
+    const note = (body: string) =>
+      `## Quoted passage\n\n${body}\n\nSection: **Dates**\n\n## Annotation\n\n${quote}`;
+    expect(matchesQuotedPassage(note(quote).replaceAll('\n', '\r\n'), exact)).toBe(true);
+    expect(matchesQuotedPassage('## Annotation\n\n' + note(quote), exact)).toBe(false);
+    expect(matchesQuotedPassage(note(quote + '\n\n## Quoted passage\n\n> June'), exact)).toBe(
+      false,
+    );
+    // A list inside the quote no longer displays a plain-text passage.
+    expect(matchesQuotedPassage(note('> 1. Fees'), '1. Fees')).toBe(false);
+    for (const body of [
+      '',
+      quote.replace('May', 'June'),
+      quote + '\nextra',
+      quote + '\n\n> June',
+      quote + '\n\n- > June',
+      quote + '\n\n## **Quoted passage**\n\n> June',
+      quote + '\n\n## Quoted  passage\n\n> June',
+      '~~~\n' + quote + '\n~~~',
+    ]) {
+      expect(matchesQuotedPassage(note(body), exact)).toBe(false);
+    }
   });
 
   it('recognizes current and legacy Source targets without claiming other wikilinks', () => {

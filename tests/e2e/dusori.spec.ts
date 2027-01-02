@@ -1394,10 +1394,8 @@ test('filters the source shelf, follows the reading trail, and anchors a selecte
   await expect(editor).toHaveValue(/> Positional encodings preserve sequence order/u);
   await expect(editor).toHaveValue(/source_heading: "Position"/u);
   await page.getByRole('button', { name: 'Save note' }).click();
-  const saved = await waitForWorkspaceFile(
-    page,
-    'Topics/ai-fundamentals/Notes/notes-on-encoding-handout.md',
-  );
+  const path = 'Topics/ai-fundamentals/Notes/notes-on-encoding-handout.md';
+  const saved = await waitForWorkspaceFile(page, path);
   expect(parseSourceAnnotationMetadata(saved)?.locator).toBeDefined();
   await expect(page.locator('.annotation-anchor-status')).toContainText('Quote anchor verified');
   expect(saved).toContain('[[../Sources/items/');
@@ -1407,7 +1405,48 @@ test('filters the source shelf, follows the reading trail, and anchors a selecte
   expect(saved).toContain('"normalizationVersion":"dusori-source-text-v1"');
   expect(saved).toContain('tags: [research/annotation]');
   expect(saved).toContain('type: follow-up-to');
-  expect(saved).toContain('> Positional encodings preserve sequence order');
+  const quote = '> Positional encodings preserve sequence order before attention begins.';
+  expect(saved).toContain(quote);
+
+  const status = page.locator('.annotation-anchor-status');
+  for (const [content, state] of [
+    [saved.replace(quote, '> A different claim.'), 'mismatch'],
+    [saved.replace(quote, ''), 'mismatch'],
+    [saved + '\nMy commentary.\n', 'anchored'],
+  ] as const) {
+    await page.getByRole('button', { name: 'Edit note', exact: true }).click();
+    await editor.fill(content);
+    await page.getByRole('button', { name: 'Save note' }).click();
+    await expect(editor).toBeHidden();
+    await expect(status).toHaveAttribute('data-state', state);
+    await page.reload();
+    await expect(status).toHaveAttribute('data-state', state);
+    await expect(status).toContainText(
+      state === 'anchored' ? 'Quote anchor verified' : 'Quote needs review',
+    );
+    expect(await readWorkspaceFile(page, path)).toBe(content);
+  }
+
+  // Point at a directory to exercise a rejected file read after proposal acceptance.
+  const unreadable = saved.replace(
+    /^source_path: .+$/mu,
+    'source_path: "Topics/ai-fundamentals/Sources/items"',
+  );
+  for (const proposal of [unreadable, saved]) {
+    await page.getByRole('button', { name: 'Edit note', exact: true }).click();
+    await editor.fill(proposal);
+    await writeWorkspaceFile(page, path, saved.replace(quote, '> External change.'));
+    await page.getByRole('button', { name: 'Save note' }).click();
+    const accept = page.getByRole('button', { name: 'Accept this proposal' });
+    await expect(accept).toBeVisible();
+    await expect(status).toHaveAttribute('data-state', 'mismatch');
+    await accept.click();
+    await expect(accept).toBeHidden();
+    await expect(status).toContainText(
+      proposal === saved ? 'Quote anchor verified' : 'could not verify',
+    );
+    expect(await readWorkspaceFile(page, path)).toBe(proposal);
+  }
 
   await page.getByRole('button', { name: 'Map', exact: true }).click();
   const filters = page.getByRole('group', { name: 'Filter graph artifacts' });
