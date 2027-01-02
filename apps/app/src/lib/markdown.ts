@@ -75,8 +75,7 @@ export function wikilinkTarget(href: string | null): string | null {
   }
 }
 
-export async function renderMarkdown(markdown: string): Promise<RenderedMarkdown> {
-  const mermaid: string[] = [];
+function prepareMarkdown(markdown: string, mermaid: string[]): string {
   const withoutFrontmatter = markdown.replace(/^---\s*\n[\s\S]*?\n---\s*\n?/u, '');
   const withoutDiagrams = withoutFrontmatter.replace(
     /```mermaid\s*\n([\s\S]*?)```/gu,
@@ -85,16 +84,21 @@ export async function renderMarkdown(markdown: string): Promise<RenderedMarkdown
       return '\n';
     },
   );
-  const wikilinked = withoutDiagrams.replace(
-    /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/gu,
-    (_, path, label) => {
-      const text = String(label ?? path)
-        .replaceAll('[', '')
-        .replaceAll(']', '');
-      const target = encodeURIComponent(String(path));
-      return `[${text}](#wiki-${target})`;
-    },
-  );
+  return withoutDiagrams.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/gu, (_, path, label) => {
+    const text = String(label ?? path)
+      .replaceAll('[', '')
+      .replaceAll(']', '');
+    const target = encodeURIComponent(String(path));
+    return `[${text}](#wiki-${target})`;
+  });
+}
+
+export function parseMarkdown(markdown: string) {
+  return unified().use(remarkParse).parse(prepareMarkdown(markdown, []));
+}
+
+export async function renderMarkdown(markdown: string): Promise<RenderedMarkdown> {
+  const mermaid: string[] = [];
   const file = await unified()
     .use(remarkParse)
     .use(remarkRehype)
@@ -102,6 +106,6 @@ export async function renderMarkdown(markdown: string): Promise<RenderedMarkdown
     .use(keepCodeBlocksKeyboardReachable)
     .use(markExternalLinks)
     .use(rehypeStringify)
-    .process(wikilinked);
+    .process(prepareMarkdown(markdown, mermaid));
   return { html: String(file), mermaid };
 }
