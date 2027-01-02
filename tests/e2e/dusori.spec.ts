@@ -1427,17 +1427,26 @@ test('filters the source shelf, follows the reading trail, and anchors a selecte
     expect(await readWorkspaceFile(page, path)).toBe(content);
   }
 
-  // The visible note stays on the external edit until the proposed text is accepted.
-  await page.getByRole('button', { name: 'Edit note', exact: true }).click();
-  await editor.fill(saved);
-  await writeWorkspaceFile(page, path, saved.replace(quote, '> External change.'));
-  await page.getByRole('button', { name: 'Save note' }).click();
-  const accept = page.getByRole('button', { name: 'Accept this proposal' });
-  await expect(accept).toBeVisible();
-  await expect(status).toHaveAttribute('data-state', 'mismatch');
-  await accept.click();
-  await expect(status).toHaveAttribute('data-state', 'anchored');
-  expect(await readWorkspaceFile(page, path)).toBe(saved);
+  // Point at a directory to exercise a rejected file read after proposal acceptance.
+  const unreadable = saved.replace(
+    /^source_path: .+$/mu,
+    'source_path: "Topics/ai-fundamentals/Sources/items"',
+  );
+  for (const proposal of [unreadable, saved]) {
+    await page.getByRole('button', { name: 'Edit note', exact: true }).click();
+    await editor.fill(proposal);
+    await writeWorkspaceFile(page, path, saved.replace(quote, '> External change.'));
+    await page.getByRole('button', { name: 'Save note' }).click();
+    const accept = page.getByRole('button', { name: 'Accept this proposal' });
+    await expect(accept).toBeVisible();
+    await expect(status).toHaveAttribute('data-state', 'mismatch');
+    await accept.click();
+    await expect(accept).toBeHidden();
+    await expect(status).toContainText(
+      proposal === saved ? 'Quote anchor verified' : 'could not verify',
+    );
+    expect(await readWorkspaceFile(page, path)).toBe(proposal);
+  }
 
   await page.getByRole('button', { name: 'Map', exact: true }).click();
   const filters = page.getByRole('group', { name: 'Filter graph artifacts' });

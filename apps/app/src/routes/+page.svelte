@@ -749,7 +749,12 @@
     const path = notePath;
     noteContent = content;
     annotationAnchorStatus = null;
-    const result = await inspectAnnotationAnchor(content);
+    // Verification can fail after a write has already succeeded.
+    const result = await inspectAnnotationAnchor(content).catch((): AnchorStatus => ({
+      message:
+        'Dusori could not verify this quote. Check that the source is readable and reopen the note.',
+      state: 'mismatch',
+    }));
     if (notePath === path && noteContent === content) annotationAnchorStatus = result;
   }
 

@@ -121,6 +121,9 @@ describe('source-grounded annotations', () => {
       quote.replace('May', 'June'),
       quote + '\nextra',
       quote + '\n\n> June',
+      quote + '\n\n- > June',
+      quote + '\n\n## **Quoted passage**\n\n> June',
+      quote + '\n\n## Quoted  passage\n\n> June',
       '~~~\n' + quote + '\n~~~',
     ]) {
       expect(matchesQuotedPassage(note(body), exact)).toBe(false);

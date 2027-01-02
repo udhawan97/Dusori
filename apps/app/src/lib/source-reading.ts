@@ -198,19 +198,27 @@ export function parseSourceAnnotationMetadata(content: string): SourceAnnotation
 /** Only the generated quote section can establish what the note still quotes. */
 export function matchesQuotedPassage(content: string, exact: string): boolean {
   const { children } = parseMarkdown(content);
-  let heading = -1;
+  function containsQuote(block: (typeof children)[number]): boolean {
+    return (
+      block.type === 'blockquote' ||
+      (block.type === 'list' && block.children.some((item) => item.children.some(containsQuote)))
+    );
+  }
+
+  let quoteIndex = -1;
   for (const [index, node] of children.entries()) {
+    if (index !== quoteIndex && containsQuote(node)) return false;
     if (node.type !== 'heading' || node.depth !== 2 || node.children.length !== 1) continue;
     const label = node.children[0];
     if (label?.type !== 'text') continue;
     if (label.value === 'Annotation') break;
     if (label.value === 'Quoted passage') {
-      if (heading !== -1) return false;
-      heading = index;
+      if (quoteIndex !== -1) return false;
+      quoteIndex = index + 1;
     }
   }
-  const quote = children[heading + 1];
-  if (heading < 0 || quote?.type !== 'blockquote') return false;
+  const quote = children[quoteIndex];
+  if (quote?.type !== 'blockquote') return false;
   const paragraphs: string[] = [];
   for (const block of quote.children) {
     if (
@@ -221,10 +229,6 @@ export function matchesQuotedPassage(content: string, exact: string): boolean {
       return false;
     }
     paragraphs.push(block.children[0].value);
-  }
-  for (const node of children.slice(heading + 2)) {
-    if (node.type === 'heading' && node.depth <= 2) break;
-    if (node.type === 'blockquote') return false;
   }
   return normalizeSourceText(paragraphs.join('\n\n')) === exact;
 }
