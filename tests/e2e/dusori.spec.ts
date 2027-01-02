@@ -1431,6 +1431,12 @@ test('keeps an overlapping quote unanchored after reopening the note', async ({ 
   await page.getByLabel('Source title').fill(title);
   await page.getByLabel('Source text').fill(`# ${title}\n\n${source}`);
   await page.getByRole('button', { name: 'Save source' }).click();
+  const shelf = page.getByRole('list', { name: 'Saved sources' });
+  await shelf.getByRole('button', { name: title, exact: true }).click();
+  const reader = page.getByRole('article', { name: 'Reading room' });
+  await expect(reader.getByText(source, { exact: true })).toBeVisible();
+  const sourcePath = new URL(page.url()).searchParams.get('path');
+  if (!sourcePath?.endsWith('.txt')) throw new Error('Expected the pasted text source path.');
 
   const cases = [
     { quote: 'very very', state: 'unanchored', label: 'Quote kept, anchor needs attention' },
@@ -1438,10 +1444,6 @@ test('keeps an overlapping quote unanchored after reopening the note', async ({ 
   ];
   const savedNotes = new Map<string, string>();
   for (const { quote, state, label } of cases) {
-    await openSources(page);
-    const shelf = page.getByRole('list', { name: 'Saved sources' });
-    await shelf.getByRole('button', { name: title, exact: true }).click();
-    const reader = page.getByRole('article', { name: 'Reading room' });
     const passage = reader.getByText(source, { exact: true });
     const selected = await passage.evaluate((paragraph, text) => {
       const node = paragraph.firstChild;
@@ -1472,6 +1474,7 @@ test('keeps an overlapping quote unanchored after reopening the note', async ({ 
     if (!path?.startsWith('Topics/ai-fundamentals/Notes/')) throw new Error('No saved note URL.');
     expect(savedNotes.has(path)).toBe(false);
     const saved = await waitForWorkspaceFile(page, path);
+    expect(parseSourceAnnotationMetadata(saved)?.sourcePath).toBe(sourcePath);
     expect(saved.split('\n')).toContain(`> ${quote}`);
     expect(saved).toContain(commentary);
     savedNotes.set(path, saved);
@@ -1484,6 +1487,27 @@ test('keeps an overlapping quote unanchored after reopening the note', async ({ 
     const note = page.locator('.note-sheet');
     await expect(note.locator('blockquote')).toHaveText(quote);
     await expect(note.getByText(commentary, { exact: true })).toBeVisible();
+    if (state === 'unanchored') {
+      await expect(status).toContainText(
+        'An unambiguous anchor could not be verified in this local copy. The original quote remains in the note.',
+      );
+      const sourceLink = note.getByRole('link', { name: title, exact: true });
+      const viewport = page.viewportSize();
+      if (!viewport) throw new Error('No browser viewport.');
+      for (const width of [320, 375, 414, 768, viewport.width]) {
+        await page.setViewportSize({ width, height: viewport.height });
+        await expect(status).toBeVisible();
+        await expect(sourceLink).toBeVisible();
+        const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+        expect(scrollWidth).toBeLessThanOrEqual(width);
+      }
+      await page.setViewportSize(viewport);
+      await sourceLink.focus();
+      await expect(sourceLink).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect.poll(() => new URL(page.url()).searchParams.get('path')).toBe(sourcePath);
+      await expect(reader.getByText(source, { exact: true })).toBeVisible();
+    }
   }
   for (const [path, saved] of savedNotes) {
     expect(await readWorkspaceFile(page, path)).toBe(saved);

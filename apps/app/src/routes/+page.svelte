@@ -778,7 +778,7 @@
         }
       : {
           message:
-            'This local copy no longer has one unambiguous anchor. The original quote remains in the note.',
+            'An unambiguous anchor could not be verified in this local copy. The original quote remains in the note.',
           state: 'unanchored',
         };
   }

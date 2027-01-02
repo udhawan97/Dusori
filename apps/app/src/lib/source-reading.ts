@@ -293,7 +293,8 @@ export async function resolveSourceQuoteLocator(input: {
 }
 
 function sourceLink(sourcePath: string, title: string): string {
-  const relative = sourcePath.replace(/^Topics\/[^/]+\//u, '').replace(/\.(?:md|txt)$/u, '');
+  // Extensionless wikilinks default to Markdown; keep a text source's exact extension.
+  const relative = sourcePath.replace(/^Topics\/[^/]+\//u, '').replace(/\.md$/u, '');
   return `[[../${relative}|${title}]]`;
 }
 

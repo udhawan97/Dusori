@@ -1,4 +1,4 @@
-import type { SourceRecord } from '@dusori/core';
+import { resolveWikilink, type SourceRecord } from '@dusori/core';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -83,7 +83,17 @@ describe('source-grounded annotations', () => {
     expect(note).toContain('"exact":"Movable type changed copying."');
     expect(note).toContain('"pageIndex":0');
     expect(note).toContain('"pageLabel":"1"');
-    expect(note).toContain('[[../Sources/items/one-print-culture|Print culture]]');
+    expect(note).toContain('[[../Sources/items/one-print-culture.txt|Print culture]]');
+    const target = /\[\[([^|]+)\|Print culture\]\]/u.exec(note)?.[1];
+    const notePath = 'Topics/print/Notes/notes-on-print-culture.md';
+    const textPath = sources[0]!.path!;
+    const markdownPath = textPath.replace(/\.txt$/u, '.md');
+    const paths = new Set([textPath]);
+    expect(resolveWikilink(notePath, target!, paths)).toBe(textPath);
+    paths.add(markdownPath);
+    expect(resolveWikilink(notePath, target!, paths)).toBe(textPath);
+    // The previous extensionless target could silently choose the other file.
+    expect(resolveWikilink(notePath, target!.replace(/\.txt$/u, ''), paths)).toBe(markdownPath);
     expect(note).toContain('> Movable type changed copying.');
     expect(parseSourceAnnotationMetadata(note)).toMatchObject({
       locator: { exact: 'Movable type changed copying.', pageIndex: 0 },
