@@ -165,6 +165,24 @@ function boundedMarkdown(lines: string[], maxNonEmpty: number): string {
   return selected.join('\n').trim();
 }
 
+/** A generated citation names its exact saved file; old syntheses used bare basenames. */
+export function resolveSynthesisSourcePath(
+  target: string,
+  sources: readonly SourceRecord[],
+): string | undefined {
+  const paths = [...new Set(sources.flatMap((source) => (source.path ? [source.path] : [])))];
+  if (paths.includes(target)) return target;
+  if (target.includes('/') || /\.(?:md|txt)$/iu.test(target)) return undefined;
+  const legacy = paths.filter(
+    (path) =>
+      path
+        .split('/')
+        .at(-1)
+        ?.replace(/\.(?:md|txt)$/u, '') === target,
+  );
+  return legacy.length === 1 ? legacy[0] : undefined;
+}
+
 /**
  * Keeps the thread conversational: a short answer and its live gaps stay in the channel while the
  * complete, unmodified synthesis remains available in Document view and in every export.

@@ -76,6 +76,40 @@ describe('topic synthesis', () => {
     expect(synthesis.thinEvidence.map((cluster) => cluster.heading)).toEqual(['Tooling']);
   });
 
+  it('counts record identities, not titles or files, and never infers agreement', () => {
+    const first = source({
+      method: 'paste',
+      title: 'Grant notice',
+      claims: [{ at, heading: 'Deadline', text: 'Applications are due May 1.' }],
+    });
+    const second = source({
+      method: 'paste',
+      title: 'Grant notice',
+      sha256: 'd'.repeat(64),
+      path: 'Topics/t/Sources/items/updated-grant.txt',
+      claims: [{ at, heading: 'Deadline', text: 'Applications are due June 1.' }],
+    });
+    for (const title of ['Grant notice', 'Updated grant notice']) {
+      const result = buildTopicSynthesis({
+        now,
+        sources: [first, { ...second, title }],
+        topicTitle: 'Grant',
+      });
+      expect(result.clusters[0]?.sourceCount).toBe(2);
+      const markdown = renderSynthesisMarkdown(result, { outputStyle: 'comparison' });
+      expect(markdown).toContain('not agreement or independent confirmation');
+      expect(markdown).not.toContain('Backed by');
+      expect(markdown).toContain('“Applications are due May 1.”');
+      expect(markdown).toContain('“Applications are due June 1.”');
+    }
+    const sameFileDifferentMethod = buildTopicSynthesis({
+      now,
+      sources: [first, { ...first, method: 'file' }],
+      topicTitle: 'Grant',
+    });
+    expect(sameFileDifferentMethod.clusters[0]?.sourceCount).toBe(2);
+  });
+
   it('names lenses with nothing saved instead of implying nothing exists', () => {
     const synthesis = buildTopicSynthesis({
       now,
@@ -98,7 +132,7 @@ describe('topic synthesis', () => {
 
     expect(markdown).toContain('generated: synthesis');
     expect(markdown).toContain(
-      '“Reviews at increasing intervals counter forgetting.” — [[abc123456789-spaced-repetition|Spaced repetition]]',
+      '“Reviews at increasing intervals counter forgetting.” — [[Topics/t/Sources/items/abc123456789-spaced-repetition.md|Spaced repetition]]',
     );
     expect(markdown).toContain('Quoted bullets are verbatim and cited');
     expect(markdown).toContain(
@@ -180,7 +214,7 @@ describe('topic synthesis', () => {
       expect(markdown).toContain(heading);
       expect(markdown).toContain('“Distributed practice beats massed practice.”');
       expect(markdown).toContain(
-        '[[def123456789-distributed-practice|Distributed practice review]]',
+        '[[Topics/t/Sources/items/def123456789-distributed-practice.md|Distributed practice review]]',
       );
       if (outputStyle === 'study-guide') {
         expect(markdown).toContain('Without looking, explain');

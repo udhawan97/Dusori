@@ -4,7 +4,9 @@ import { lensFor, missionLensLabels, missionLenses } from './mission.js';
 import type { ResearchOutputStyle, ResearchRunRecord } from './research-file.js';
 
 export interface SynthesisClaim extends SourceClaim {
+  sourceKey: string;
   sourceTitle: string;
+  sourceLabel?: string;
   sourceUrl?: string;
   sourcePath?: string;
   /** Wikilink target for the source's own file, so a claim always points home. */
@@ -14,7 +16,7 @@ export interface SynthesisClaim extends SourceClaim {
 export interface SynthesisCluster {
   heading: string;
   claims: SynthesisClaim[];
-  /** Distinct sources backing this cluster. One means the evidence is thin. */
+  /** Distinct read records with passages in this cluster, not a measure of agreement. */
   sourceCount: number;
 }
 
@@ -100,10 +102,9 @@ const stopwords = new Set([
   'would',
 ]);
 
-function sourceLinkFor(record: SourceRecord): string | undefined {
-  if (!record.path) return undefined;
-  const name = record.path.split('/').at(-1) ?? '';
-  return name.replace(/\.(?:md|txt)$/u, '');
+function sourceRecordKey(record: SourceRecord): string {
+  // Match the importer: a repeated paste is one record, but different methods can share a file.
+  return `${record.method}:${record.sha256}`;
 }
 
 function normalizeHeading(heading: string): string {
@@ -120,10 +121,24 @@ function headingKey(heading: string): string {
 }
 
 function collectClaims(sources: SourceRecord[]): SynthesisClaim[] {
+  const byTitle = new Map<string, Set<string>>();
+  for (const record of sources) {
+    const keys = byTitle.get(record.title) ?? new Set<string>();
+    keys.add(sourceRecordKey(record));
+    byTitle.set(record.title, keys);
+  }
+  const labels = new Map<string, string>();
+  for (const [title, keys] of byTitle) {
+    if (keys.size < 2) continue;
+    let number = 0;
+    for (const key of keys) labels.set(key, `${title} (source ${++number})`);
+  }
   return sources.flatMap((record) =>
     evidenceClaims(record).map((claim) => ({
       ...claim,
-      sourceLink: sourceLinkFor(record),
+      sourceKey: sourceRecordKey(record),
+      sourceLabel: labels.get(sourceRecordKey(record)),
+      sourceLink: record.path,
       sourcePath: record.path,
       sourceTitle: record.title,
       sourceUrl: record.url,
@@ -148,7 +163,7 @@ function clusterClaims(claims: SynthesisClaim[]): SynthesisCluster[] {
     .map((group) => ({
       claims: group.claims,
       heading: group.heading,
-      sourceCount: new Set(group.claims.map((claim) => claim.sourceTitle)).size,
+      sourceCount: new Set(group.claims.map((claim) => claim.sourceKey)).size,
     }))
     .sort(
       (left, right) =>
@@ -226,10 +241,13 @@ export function buildTopicSynthesis(input: BuildSynthesisInput): TopicSynthesis 
 }
 
 function citation(claim: SynthesisClaim): string {
-  if (claim.sourceLink) return `[[${claim.sourceLink}|${claim.sourceTitle}]]`;
-  if (claim.sourceUrl) return `[${claim.sourceTitle}](${claim.sourceUrl})`;
-  return claim.sourceTitle;
+  const label = claim.sourceLabel ?? claim.sourceTitle;
+  if (claim.sourceLink) return `[[${claim.sourceLink}|${label}]]`;
+  if (claim.sourceUrl) return `[${label}](${claim.sourceUrl})`;
+  return label;
 }
+
+const coverageLimit = 'Shared headings show coverage, not agreement or independent confirmation.';
 
 export interface RenderSynthesisOptions {
   /** A standalone local build belongs to no provider run, including after proposal acceptance. */
@@ -264,7 +282,14 @@ function appendKeyIdeas(
   if (options.aiOverview) lines.push(options.aiOverview.trim(), '');
   for (const cluster of synthesis.clusters.slice(0, 5)) {
     lines.push(`### ${cluster.heading}`, '');
-    for (const claim of cluster.claims.slice(0, 4)) {
+    // Give each read record a turn before a long source takes all four visible slots.
+    const firstBySource = new Map<string, SynthesisClaim>();
+    const additional: SynthesisClaim[] = [];
+    for (const claim of cluster.claims) {
+      if (firstBySource.has(claim.sourceKey)) additional.push(claim);
+      else firstBySource.set(claim.sourceKey, claim);
+    }
+    for (const claim of [...firstBySource.values(), ...additional].slice(0, 4)) {
       lines.push(`- “${claim.text}” — ${citation(claim)}`);
     }
     lines.push('');
@@ -273,23 +298,24 @@ function appendKeyIdeas(
 
 function appendComparison(lines: string[], synthesis: TopicSynthesis): void {
   lines.push('## Cross-source coverage', '');
-  const supported = synthesis.clusters.filter((cluster) => cluster.sourceCount > 1);
-  if (supported.length > 0) {
-    lines.push('Backed by more than one source:', '');
-    for (const cluster of supported) {
-      const sources = [...new Set(cluster.claims.map((claim) => claim.sourceTitle))];
+  const shared = synthesis.clusters.filter((cluster) => cluster.sourceCount > 1);
+  if (shared.length > 0) {
+    lines.push(coverageLimit, '');
+    for (const cluster of shared) {
+      const sources = new Map(cluster.claims.map((claim) => [claim.sourceKey, claim]));
       lines.push(
-        `- **${cluster.heading}** — ${cluster.sourceCount} sources: ${sources.join('; ')}`,
+        `- **${cluster.heading}** — passages from ${cluster.sourceCount} read records: ${[...sources.values()].map(citation).join('; ')}`,
       );
     }
     lines.push('');
   } else {
-    lines.push('No idea here is yet supported by more than one source.', '');
+    lines.push('No theme has passages from more than one read record.', '');
   }
   if (synthesis.thinEvidence.length > 0) {
     lines.push('Thin evidence — a single source each, treat as unconfirmed:', '');
     for (const cluster of synthesis.thinEvidence.slice(0, 8)) {
-      lines.push(`- ${cluster.heading} — only ${cluster.claims[0]?.sourceTitle ?? 'one source'}`);
+      const claim = cluster.claims[0];
+      if (claim) lines.push(`- ${cluster.heading} — only ${citation(claim)}`);
     }
     lines.push('');
   }
@@ -349,6 +375,12 @@ export function renderSynthesisMarkdown(
 ): string {
   const day = synthesis.generatedAt.slice(0, 10);
   const outputStyle = options.outputStyle ?? 'brief';
+  const evidenceNotes = [
+    synthesis.clusters.some((cluster) => cluster.sourceCount > 1) ? ` ${coverageLimit}` : '',
+    synthesis.thinEvidence.length > 0
+      ? ' Themes with only one read record remain unconfirmed.'
+      : '',
+  ].join('');
   const lines: string[] = [
     '---',
     `title: ${JSON.stringify(`Synthesis — ${synthesis.topicTitle}`)}`,
@@ -369,8 +401,8 @@ export function renderSynthesisMarkdown(
     `# Synthesis — ${synthesis.topicTitle}`,
     '',
     options.aiModel
-      ? `Assembled on ${day} from ${synthesis.readCount} of ${synthesis.sourceCount} saved sources (${synthesis.claimCount} quoted passages). ${options.aiModel} produced the overview from bounded saved passages. Quoted bullets remain verbatim and cited; headings, grouping, counts, questions, and gap notices are generated.`
-      : `Assembled on ${day} from ${synthesis.readCount} of ${synthesis.sourceCount} saved sources (${synthesis.claimCount} quoted passages). Quoted bullets are verbatim and cited; headings, grouping, counts, questions, and gap notices are generated locally by Dusori.`,
+      ? `Assembled on ${day} from ${synthesis.readCount} of ${synthesis.sourceCount} saved sources (${synthesis.claimCount} quoted passages). ${options.aiModel} produced the overview from bounded saved passages. Quoted bullets remain verbatim and cited; headings, grouping, counts, questions, and gap notices are generated.${evidenceNotes}`
+      : `Assembled on ${day} from ${synthesis.readCount} of ${synthesis.sourceCount} saved sources (${synthesis.claimCount} quoted passages). Quoted bullets are verbatim and cited; headings, grouping, counts, questions, and gap notices are generated locally by Dusori.${evidenceNotes}`,
     '',
   ];
 

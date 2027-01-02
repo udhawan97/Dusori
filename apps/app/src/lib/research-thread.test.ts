@@ -6,13 +6,16 @@ import type {
   SourceRecord,
   StorageAdapter,
 } from '@dusori/core';
+import { buildTopicSynthesis, renderSynthesisMarkdown } from '@dusori/core';
 
+import { renderMarkdown, wikilinkTarget } from './markdown.js';
 import {
   buildResearchThreadExportBundle,
   renderResearchThreadHtml,
   renderResearchThreadMarkdown,
   hasLegacyReferenceClaims,
   orderedResearchRuns,
+  resolveSynthesisSourcePath,
   researchAnswerRun,
   researchSnapshotCursor,
   researchSynthesisArtifactIsCurrent,
@@ -79,6 +82,74 @@ const input = {
 };
 
 describe('research thread exports', () => {
+  it('routes rendered same-title citations to the exact active source in both thread views', async () => {
+    const may = 'Topics/grant/Sources/items/may-grant.txt';
+    const june = 'Topics/grant/Sources/items/june-grant.txt';
+    const sources = [may, june].map((path, index) =>
+      source({
+        path,
+        method: 'paste',
+        title: 'Grant notice',
+        sha256: String(index).repeat(64),
+        claims: [
+          {
+            at: run.at,
+            heading: 'Deadline',
+            text: `Applications are due on ${index === 0 ? 'May 1' : 'June 1'}.`,
+          },
+          ...(index === 0
+            ? ['budget', 'references', 'contact information'].map((requirement) => ({
+                at: run.at,
+                heading: 'Deadline',
+                text: `Each application requires ${requirement}.`,
+              }))
+            : []),
+        ],
+      }),
+    );
+    const markdown = renderSynthesisMarkdown(
+      buildTopicSynthesis({ topicTitle: 'Grant', now: new Date(run.at), sources }),
+      { outputStyle: 'comparison' },
+    );
+    for (const view of [researchThreadPreview(markdown), markdown]) {
+      expect(view).toContain('not agreement or independent confirmation');
+      const { html } = await renderMarkdown(view);
+      expect(html).toContain('Applications are due on May 1.');
+      expect(html).toContain('Applications are due on June 1.');
+      for (const [path, number] of [
+        [may, 1],
+        [june, 2],
+      ] as const) {
+        const link = [
+          ...html.matchAll(/href="([^"]+)">Grant notice \(source ([12])\)<\/a>/gu),
+        ].find((match) => match[2] === String(number));
+        expect(link).toBeDefined();
+        const target = wikilinkTarget(link?.[1] ?? null);
+        expect(resolveSynthesisSourcePath(target!, sources)).toBe(path);
+        expect(
+          resolveSynthesisSourcePath(target!, [
+            source({ path: path.replace('Topics/grant/', 'Topics/different/') }),
+          ]),
+        ).toBeUndefined();
+      }
+    }
+    expect(resolveSynthesisSourcePath('may-grant', sources)).toBe(may);
+    expect(resolveSynthesisSourcePath('may-grant', [sources[0]!, sources[0]!])).toBe(may);
+    expect(
+      resolveSynthesisSourcePath('may-grant', [
+        ...sources,
+        source({ path: may.replace(/\.txt$/u, '.md') }),
+      ]),
+    ).toBeUndefined();
+
+    const single = renderSynthesisMarkdown(
+      buildTopicSynthesis({ topicTitle: 'Grant', now: new Date(run.at), sources: [sources[0]!] }),
+    );
+    expect(researchThreadPreview(single)).toContain(
+      'Themes with only one read record remain unconfirmed.',
+    );
+  });
+
   it('detects a research snapshot that trails the synthesis artifact it names', () => {
     const event: ResearchThreadEvent = {
       artifactPath: 'Topics/research-systems/Synthesis.md',
