@@ -110,6 +110,7 @@
   import WorkspaceSearch from '$lib/components/WorkspaceSearch.svelte';
   import WorkspaceHealth from '$lib/components/WorkspaceHealth.svelte';
   import {
+    annotationSourcePath,
     buildSourceQuoteLocator,
     normalizeSelectedPassage,
     parseSourceAnnotationMetadata,
@@ -814,13 +815,23 @@
     const target = wikilinkTarget(href);
     if (!target) return;
     event.preventDefault();
+    const originPath = notePath;
+    // Never let the generic basename fallback substitute a different topic's evidence.
+    const recorded = originPath.includes('/Notes/')
+      ? annotationSourcePath(noteContent, target)
+      : null;
     const entries = await storage.list('', true);
+    if (notePath !== originPath || !anchor?.isConnected) return;
     const paths = new Set(
       entries
         .filter((entry) => entry.kind === 'file' && /\.(?:md|txt)$/iu.test(entry.path))
         .map((entry) => entry.path),
     );
-    const resolved = resolveWikilink(notePath, target, paths);
+    if (recorded && !paths.has(recorded)) {
+      announceStatus('The local source is missing. Restore it at its original path to reopen it.');
+      return;
+    }
+    const resolved = recorded ?? resolveWikilink(notePath, target, paths);
     if (!resolved) {
       // Creating the page a link names stays with workspace health, which asks first.
       announceStatus(`“${target}” is not a document here yet. Workspace health can create it.`);

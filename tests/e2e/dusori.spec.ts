@@ -1509,7 +1509,35 @@ test('keeps an overlapping quote unanchored after reopening the note', async ({ 
       await expect(reader.getByText(source, { exact: true })).toBeVisible();
     }
   }
+  // A different topic's only matching filename must never stand in for the recorded source.
+  const original = await readWorkspaceFile(page, sourcePath);
+  const decoy = sourcePath.replace('Topics/ai-fundamentals/', 'Topics/other-topic/');
+  expect(decoy).not.toBe(sourcePath);
+  await writeWorkspaceFile(page, decoy, 'Unrelated copy', true);
+  await writeWorkspaceFile(page, sourcePath, null);
+  const noteUrl = new URL(page.url());
+  const link = page.locator('.note-sheet').getByRole('link', { name: title, exact: true });
   for (const [path, saved] of savedNotes) {
+    noteUrl.searchParams.set('path', path);
+    await page.goto(noteUrl.href);
+    await page.reload();
+    await expect(page.locator('.annotation-anchor-status')).toContainText(
+      'local source is missing',
+    );
+    await link.press('Enter');
+    await expect(page.locator('.mobile-status')).toContainText('local source is missing');
+    await expect(link).toBeFocused();
+    expect(new URL(page.url()).searchParams.get('path')).toBe(path);
+    expect(await readWorkspaceFile(page, path)).toBe(saved);
+  }
+  await writeWorkspaceFile(page, sourcePath, original, true);
+  for (const [path, saved] of savedNotes) {
+    noteUrl.searchParams.set('path', path);
+    await page.goto(noteUrl.href);
+    await page.reload();
+    await link.press('Enter');
+    await expect(reader.getByText(source, { exact: true })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('path')).toBe(sourcePath);
     expect(await readWorkspaceFile(page, path)).toBe(saved);
   }
 });
@@ -1598,20 +1626,27 @@ async function readWorkspaceFile(page: Page, path: string): Promise<string> {
   }, path);
 }
 
-/** Replaces one test workspace file through the same OPFS tree the browser adapter uses. */
-async function writeWorkspaceFile(page: Page, path: string, content: string): Promise<void> {
+/** Simulates external edits in the test's OPFS workspace. Null removes the file. */
+async function writeWorkspaceFile(
+  page: Page,
+  path: string,
+  content: string | null,
+  create = false,
+): Promise<void> {
   await page.evaluate(
-    async ({ target, value }) => {
+    async ({ target, value, create }) => {
       const origin = await navigator.storage.getDirectory();
       let directory = await origin.getDirectoryHandle('Dusori');
       const segments = target.split('/');
       const name = segments.pop() as string;
-      for (const segment of segments) directory = await directory.getDirectoryHandle(segment);
-      const writable = await (await directory.getFileHandle(name)).createWritable();
+      for (const segment of segments)
+        directory = await directory.getDirectoryHandle(segment, { create });
+      if (value === null) return directory.removeEntry(name);
+      const writable = await (await directory.getFileHandle(name, { create })).createWritable();
       await writable.write(value);
       await writable.close();
     },
-    { target: path, value: content },
+    { target: path, value: content, create },
   );
 }
 

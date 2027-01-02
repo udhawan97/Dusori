@@ -2,6 +2,7 @@ import { resolveWikilink, type SourceRecord } from '@dusori/core';
 import { describe, expect, it } from 'vitest';
 
 import {
+  annotationSourcePath,
   buildSourceQuoteLocator,
   filterSavedSources,
   normalizeSelectedPassage,
@@ -100,6 +101,27 @@ describe('source-grounded annotations', () => {
       sourceContentHash: 'c'.repeat(64),
       sourcePath: sources[0]!.path,
     });
+  });
+
+  it('recognizes current and legacy Source targets without claiming other wikilinks', () => {
+    const note = (source: SourceRecord) =>
+      sourceAnnotationTemplate({
+        createdAt: new Date('2026-08-24T12:00:00Z'),
+        source,
+        sourceContentHash: 'c'.repeat(64),
+        title: 'Notes',
+        topicSlug: 'print',
+      });
+    const text = note(sources[0]!);
+    const target = '../Sources/items/one-print-culture';
+    expect(annotationSourcePath(text, target + '.txt')).toBe(sources[0]!.path);
+    expect(annotationSourcePath(text, target)).toBe(sources[0]!.path);
+    expect(annotationSourcePath(text, target + '.md')).toBeNull();
+    expect(annotationSourcePath(text, '../Sources/items/other.txt')).toBeNull();
+    expect(annotationSourcePath('Ordinary note', target)).toBeNull();
+    expect(annotationSourcePath(note(sources[1]!), '../Sources/items/two-catalog')).toBe(
+      sources[1]!.path,
+    );
   });
 
   it('resolves position first, falls back to bounded context, and fails closed after drift', async () => {

@@ -294,12 +294,21 @@ export async function resolveSourceQuoteLocator(input: {
 
 function sourceLink(sourcePath: string, title: string): string {
   // Extensionless wikilinks default to Markdown; keep a text source's exact extension.
-  const relative = sourcePath.replace(/^Topics\/[^/]+\//u, '').replace(/\.md$/u, '');
-  return `[[../${relative}|${title}]]`;
+  const target = sourceRelationTarget(sourcePath).replace(/\.md$/u, '');
+  return `[[${target}|${title}]]`;
 }
 
 function sourceRelationTarget(sourcePath: string): string {
   return `../${sourcePath.replace(/^Topics\/[^/]+\//u, '')}`;
+}
+
+/** Generated Source links identify one reading copy. Older notes omitted even the .txt suffix. */
+export function annotationSourcePath(content: string, target: string): string | null {
+  if (!target.startsWith('../Sources/items/')) return null;
+  const path = parseSourceAnnotationMetadata(content)?.sourcePath;
+  if (!path || !/^Topics\/[^/]+\/Sources\/items\/[^/]+\.(?:md|txt)$/u.test(path)) return null;
+  const expected = sourceRelationTarget(path);
+  return target === expected || target === expected.replace(/\.(?:md|txt)$/u, '') ? path : null;
 }
 
 function frontmatterString(input: string): string {
