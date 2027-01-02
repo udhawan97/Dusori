@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { resolveWikilink } from '../graph/workspace-graph.js';
 import { addSource } from '../sources/import.js';
 import { MemoryStorageAdapter } from '../testing/memory-storage.js';
 import { createTopic, createWorkspace } from '../workspace/create.js';
@@ -36,6 +37,65 @@ async function readTopic(): Promise<MemoryStorageAdapter> {
 }
 
 describe('topic synthesis artifact', () => {
+  it('counts conflicting pasted notices separately and links each unchanged passage', async () => {
+    const storage = new MemoryStorageAdapter();
+    await createWorkspace(storage, 'Dusori', now);
+    await createTopic(storage, title, now);
+    await setResearchOutputStyle(storage, slug, 'comparison', now);
+    const may = 'The application deadline is May 1 for applicants in this grant round.';
+    const june = 'The application deadline is June 1 for applicants in this grant round.';
+    const mayDetail = 'The application requires a signed budget with all supporting documents.';
+    const addNotice = (name: string, body: string) =>
+      addSource(storage, {
+        content: `# Grant notice\n\n## Deadline\n\n${body}\n`,
+        method: 'paste',
+        title: name,
+        topicSlug: slug,
+      });
+    const first = await addNotice('Grant notice', `${may} ${mayDetail}`);
+    const duplicate = await addNotice('Another title', `${may} ${mayDetail}`);
+    expect(duplicate.deduplicated).toBe(true);
+    expect(duplicate.path).toBe(first.path);
+    await addSource(storage, {
+      method: 'url',
+      title: 'Unread reference',
+      topicSlug: slug,
+      url: 'https://example.org/unread',
+    });
+
+    const synthesisPath = `Topics/${slug}/Synthesis.md`;
+    await readSourcesIntoClaims(storage, slug, now);
+    expect((await writeTopicSynthesis(storage, slug, title, now)).status).toBe('written');
+    const single = (await storage.read(synthesisPath))!.content;
+    expect(single).toContain('**Deadline** — 1 source · 2 passages');
+    expect(single).toContain('Thin evidence — a single source each, treat as unconfirmed');
+    expect(single).not.toContain('Unread reference');
+
+    const second = await addNotice('Grant notice', june);
+    const originals = await Promise.all([storage.read(first.path), storage.read(second.path)]);
+    await readSourcesIntoClaims(storage, slug, now);
+    expect((await writeTopicSynthesis(storage, slug, title, now)).status).toBe('written');
+    const combined = (await storage.read(synthesisPath))!.content;
+    expect(combined).toContain('**Deadline** — 2 sources · 3 passages');
+    expect(combined).toContain('not agreement or independent confirmation');
+    expect(combined).not.toContain('Thin evidence');
+    expect(combined).not.toContain('Unread reference');
+    const paths = new Set([first.path, second.path]);
+    for (const [quote, path] of [
+      [may, first.path],
+      [mayDetail, first.path],
+      [june, second.path],
+    ]) {
+      const line = combined.split('\n').find((entry) => entry.startsWith(`- “${quote}” — `));
+      const target = line?.match(/\[\[([^|]+)\|Grant notice \(source [12]\)\]\]/u)?.[1];
+      expect(target).toBe(path);
+      expect(resolveWikilink(synthesisPath, target!, paths)).toBe(path);
+    }
+    expect(await Promise.all([storage.read(first.path), storage.read(second.path)])).toEqual(
+      originals,
+    );
+  });
+
   it('reapplies tracking after a concurrent state change without duplicating the activity log', async () => {
     const storage = await readTopic();
     const path = `Topics/${slug}/state.json`;

@@ -43,6 +43,7 @@
   import { sourceKey } from '$lib/source-reading';
   import {
     buildResearchThreadExportBundle,
+    resolveSynthesisSourcePath,
     researchAnswerRun,
     researchRunQuestion,
     researchSourceState,
@@ -153,16 +154,6 @@
       : 'Your material';
   }
 
-  function savedSourcePath(target: string): string | undefined {
-    return sources.find((source) => {
-      const filename = source.path
-        ?.split('/')
-        .at(-1)
-        ?.replace(/\.(?:md|txt)$/u, '');
-      return filename === target;
-    })?.path;
-  }
-
   function followSynthesisLink(event: MouseEvent): void {
     if (!(event.target instanceof Element)) return;
     const anchor = event.target.closest('a');
@@ -170,10 +161,9 @@
     const href = anchor.getAttribute('href');
     const target = wikilinkTarget(href);
     if (target) {
-      const path = savedSourcePath(target);
-      if (!path) return;
       event.preventDefault();
-      onOpenDocument(path);
+      const path = resolveSynthesisSourcePath(target, sources);
+      if (path) onOpenDocument(path);
       return;
     }
     if (href && /^https?:\/\//iu.test(href)) onOpenExternal(event, href);
