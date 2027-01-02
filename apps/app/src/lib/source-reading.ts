@@ -219,13 +219,12 @@ export async function buildSourceQuoteLocator(
   }
   const normalized = normalizeSourceText(input.sourceContent);
   const first = normalized.indexOf(exact);
-  const second = first < 0 ? -1 : normalized.indexOf(exact, first + exact.length);
   const locator: SourceQuoteLocator = {
     exact,
     normalizationVersion: sourceTextNormalizationVersion,
     normalizedContentSha256: await sha256(normalized),
   };
-  if (first < 0 || second >= 0) return locator;
+  if (first < 0 || normalized.lastIndexOf(exact) !== first) return locator;
 
   const start = codePointLength(normalized.slice(0, first));
   const end = start + codePointLength(exact);
@@ -258,6 +257,21 @@ export async function resolveSourceQuoteLocator(input: {
     return { status: 'stale' };
   }
 
+  const { exact, prefix = '', suffix = '' } = locator;
+  // A field from an imported note must not start or end inside a surrogate pair.
+  const malformed = [exact, prefix, suffix].some(
+    (part) => typeof part !== 'string' || /\p{Surrogate}/u.test(part),
+  );
+  if (!exact || malformed) return { status: 'unanchored' };
+
+  const first = normalized.indexOf(exact);
+  const last = normalized.lastIndexOf(exact);
+  // Older notes inferred both position and context from the first hit when every
+  // other hit overlapped it. Neither is independent evidence of the selection.
+  if (first < 0 || (last > first && last < first + exact.length)) {
+    return { status: 'unanchored' };
+  }
+
   if (locator.start !== undefined && locator.end !== undefined) {
     if (codePointSlice(normalized, locator.start, locator.end) === locator.exact) {
       return {
@@ -269,37 +283,32 @@ export async function resolveSourceQuoteLocator(input: {
     }
   }
 
-  const matches: Array<{ start: number; end: number }> = [];
-  let cursor = normalized.indexOf(locator.exact);
-  while (cursor >= 0) {
-    const start = codePointLength(normalized.slice(0, cursor));
-    const end = start + codePointLength(locator.exact);
-    const prefix = locator.prefix
-      ? codePointSlice(normalized, Math.max(0, start - codePointLength(locator.prefix)), start)
-      : '';
-    const suffix = locator.suffix
-      ? codePointSlice(normalized, end, end + codePointLength(locator.suffix))
-      : '';
-    if (
-      (!locator.prefix || prefix === locator.prefix) &&
-      (!locator.suffix || suffix === locator.suffix)
-    ) {
-      matches.push({ end, start });
-    }
-    cursor = normalized.indexOf(locator.exact, cursor + locator.exact.length);
+  const context = prefix + exact + suffix;
+  const match = normalized.indexOf(context);
+  if (match < 0 || normalized.lastIndexOf(context) !== match) {
+    return { status: 'unanchored' };
   }
-  return matches.length === 1
-    ? { ...matches[0], method: 'context', status: 'anchored' }
-    : { status: 'unanchored' };
+  const start = codePointLength(normalized.slice(0, match + prefix.length));
+  return { start, end: start + codePointLength(exact), method: 'context', status: 'anchored' };
 }
 
 function sourceLink(sourcePath: string, title: string): string {
-  const relative = sourcePath.replace(/^Topics\/[^/]+\//u, '').replace(/\.(?:md|txt)$/u, '');
-  return `[[../${relative}|${title}]]`;
+  // Extensionless wikilinks default to Markdown; keep a text source's exact extension.
+  const target = sourceRelationTarget(sourcePath).replace(/\.md$/u, '');
+  return `[[${target}|${title}]]`;
 }
 
 function sourceRelationTarget(sourcePath: string): string {
   return `../${sourcePath.replace(/^Topics\/[^/]+\//u, '')}`;
+}
+
+/** Generated Source links identify one reading copy. Older notes omitted even the .txt suffix. */
+export function annotationSourcePath(content: string, target: string): string | null {
+  if (!target.startsWith('../Sources/items/')) return null;
+  const path = parseSourceAnnotationMetadata(content)?.sourcePath;
+  if (!path || !/^Topics\/[^/]+\/Sources\/items\/[^/]+\.(?:md|txt)$/u.test(path)) return null;
+  const expected = sourceRelationTarget(path);
+  return target === expected || target === expected.replace(/\.(?:md|txt)$/u, '') ? path : null;
 }
 
 function frontmatterString(input: string): string {

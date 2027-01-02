@@ -1,7 +1,8 @@
-import type { SourceRecord } from '@dusori/core';
+import { resolveWikilink, type SourceRecord } from '@dusori/core';
 import { describe, expect, it } from 'vitest';
 
 import {
+  annotationSourcePath,
   buildSourceQuoteLocator,
   filterSavedSources,
   normalizeSelectedPassage,
@@ -83,13 +84,44 @@ describe('source-grounded annotations', () => {
     expect(note).toContain('"exact":"Movable type changed copying."');
     expect(note).toContain('"pageIndex":0');
     expect(note).toContain('"pageLabel":"1"');
-    expect(note).toContain('[[../Sources/items/one-print-culture|Print culture]]');
+    expect(note).toContain('[[../Sources/items/one-print-culture.txt|Print culture]]');
+    const target = /\[\[([^|]+)\|Print culture\]\]/u.exec(note)?.[1];
+    const notePath = 'Topics/print/Notes/notes-on-print-culture.md';
+    const textPath = sources[0]!.path!;
+    const markdownPath = textPath.replace(/\.txt$/u, '.md');
+    const paths = new Set([textPath]);
+    expect(resolveWikilink(notePath, target!, paths)).toBe(textPath);
+    paths.add(markdownPath);
+    expect(resolveWikilink(notePath, target!, paths)).toBe(textPath);
+    // The previous extensionless target could silently choose the other file.
+    expect(resolveWikilink(notePath, target!.replace(/\.txt$/u, ''), paths)).toBe(markdownPath);
     expect(note).toContain('> Movable type changed copying.');
     expect(parseSourceAnnotationMetadata(note)).toMatchObject({
       locator: { exact: 'Movable type changed copying.', pageIndex: 0 },
       sourceContentHash: 'c'.repeat(64),
       sourcePath: sources[0]!.path,
     });
+  });
+
+  it('recognizes current and legacy Source targets without claiming other wikilinks', () => {
+    const note = (source: SourceRecord) =>
+      sourceAnnotationTemplate({
+        createdAt: new Date('2026-08-24T12:00:00Z'),
+        source,
+        sourceContentHash: 'c'.repeat(64),
+        title: 'Notes',
+        topicSlug: 'print',
+      });
+    const text = note(sources[0]!);
+    const target = '../Sources/items/one-print-culture';
+    expect(annotationSourcePath(text, target + '.txt')).toBe(sources[0]!.path);
+    expect(annotationSourcePath(text, target)).toBe(sources[0]!.path);
+    expect(annotationSourcePath(text, target + '.md')).toBeNull();
+    expect(annotationSourcePath(text, '../Sources/items/other.txt')).toBeNull();
+    expect(annotationSourcePath('Ordinary note', target)).toBeNull();
+    expect(annotationSourcePath(note(sources[1]!), '../Sources/items/two-catalog')).toBe(
+      sources[1]!.path,
+    );
   });
 
   it('resolves position first, falls back to bounded context, and fails closed after drift', async () => {
@@ -125,6 +157,71 @@ describe('source-grounded annotations', () => {
         sourceContentHash: 'e'.repeat(64),
       }),
     ).toEqual({ status: 'stale' });
+  });
+
+  it('does not verify the first of two overlapping selections, even in older notes', async () => {
+    const sourceContent = '📌 very very very soon';
+    const exact = 'very very';
+    const sourceContentHash = 'a'.repeat(64);
+    const input = {
+      sourceContent,
+      sourceContentHash,
+      recordedSourceContentHash: sourceContentHash,
+    };
+    const locator = await buildSourceQuoteLocator({ exact, sourceContent, sourceContentHash });
+    const bare = {
+      exact,
+      normalizationVersion: locator.normalizationVersion,
+      normalizedContentSha256: locator.normalizedContentSha256,
+    };
+    const inferred = { ...bare, prefix: '📌 ', suffix: ' very soon' };
+    const legacy = { ...inferred, start: 2, end: 11 };
+
+    expect(locator).toEqual(bare);
+    for (const saved of [bare, inferred, legacy]) {
+      expect(await resolveSourceQuoteLocator({ ...input, locator: saved })).toEqual({
+        status: 'unanchored',
+      });
+    }
+    expect(
+      await resolveSourceQuoteLocator({ ...input, locator: legacy, sourceContent: 'Edited' }),
+    ).toEqual({ status: 'stale' });
+  });
+
+  it('counts overlapping context matches without losing a distinct match elsewhere', async () => {
+    const sourceContent = 'aaaa X aa';
+    const sourceContentHash = 'b'.repeat(64);
+    const input = {
+      sourceContent,
+      sourceContentHash,
+      recordedSourceContentHash: sourceContentHash,
+    };
+    const locator = await buildSourceQuoteLocator({
+      exact: 'aa',
+      sourceContent,
+      sourceContentHash,
+    });
+
+    expect(
+      await resolveSourceQuoteLocator({ ...input, locator: { ...locator, suffix: 'a' } }),
+    ).toEqual({ status: 'unanchored' });
+    expect(
+      await resolveSourceQuoteLocator({ ...input, locator: { ...locator, prefix: ' X ' } }),
+    ).toEqual({ status: 'anchored', method: 'context', start: 7, end: 9 });
+  });
+
+  it('rejects saved context that splits a Unicode character at the quote boundary', async () => {
+    const sourceContent = '😀a x a';
+    const sourceContentHash = 'c'.repeat(64);
+    const locator = await buildSourceQuoteLocator({ exact: 'a', sourceContent, sourceContentHash });
+    expect(
+      await resolveSourceQuoteLocator({
+        locator: { ...locator, prefix: '\ude00' },
+        sourceContent,
+        sourceContentHash,
+        recordedSourceContentHash: sourceContentHash,
+      }),
+    ).toEqual({ status: 'unanchored' });
   });
 
   it('uses normalized Unicode for positions while retaining the selected quote spelling', async () => {

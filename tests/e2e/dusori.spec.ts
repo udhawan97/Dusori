@@ -1422,6 +1422,126 @@ test('filters the source shelf, follows the reading trail, and anchors a selecte
   await expectNoSeriousA11yViolations(page);
 });
 
+test('keeps an overlapping quote unanchored after reopening the note', async ({ page }) => {
+  await createBrowserWorkspace(page);
+  await createTopic(page);
+  await openSources(page);
+  const title = 'Overlap notice';
+  const source = '📌 very very very soon';
+  await page.getByLabel('Source title').fill(title);
+  await page.getByLabel('Source text').fill(`# ${title}\n\n${source}`);
+  await page.getByRole('button', { name: 'Save source' }).click();
+  const shelf = page.getByRole('list', { name: 'Saved sources' });
+  await shelf.getByRole('button', { name: title, exact: true }).click();
+  const reader = page.getByRole('article', { name: 'Reading room' });
+  await expect(reader.getByText(source, { exact: true })).toBeVisible();
+  const sourcePath = new URL(page.url()).searchParams.get('path');
+  if (!sourcePath?.endsWith('.txt')) throw new Error('Expected the pasted text source path.');
+
+  const cases = [
+    { quote: 'very very', state: 'unanchored', label: 'Quote kept, anchor needs attention' },
+    { quote: 'very very soon', state: 'anchored', label: 'Quote anchor verified' },
+  ];
+  const savedNotes = new Map<string, string>();
+  for (const { quote, state, label } of cases) {
+    const passage = reader.getByText(source, { exact: true });
+    const selected = await passage.evaluate((paragraph, text) => {
+      const node = paragraph.firstChild;
+      const start = node?.textContent?.lastIndexOf(text) ?? -1;
+      const selection = window.getSelection();
+      if (!node || start < 0 || !selection) throw new Error('Quote fixture is not selectable.');
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + text.length);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return selection.toString();
+    }, quote);
+    expect(selected).toBe(quote);
+    const action = reader.getByRole('button', { name: 'Quote selection in a note' });
+    await expect(action).toBeEnabled();
+    await action.click();
+
+    const editor = page.getByLabel('Markdown note');
+    await expect(editor).toBeVisible();
+    const commentary = `Learner note: review the ${state} passage.`;
+    await editor.fill(`${await editor.inputValue()}\n\n${commentary}\n`);
+    await page.getByRole('button', { name: 'Save note' }).click();
+    await expect(editor).toBeHidden();
+    const url = new URL(page.url());
+    const path = url.searchParams.get('path');
+    expect(url.searchParams.get('view')).toBe('note');
+    if (!path?.startsWith('Topics/ai-fundamentals/Notes/')) throw new Error('No saved note URL.');
+    expect(savedNotes.has(path)).toBe(false);
+    const saved = await waitForWorkspaceFile(page, path);
+    expect(parseSourceAnnotationMetadata(saved)?.sourcePath).toBe(sourcePath);
+    expect(saved.split('\n')).toContain(`> ${quote}`);
+    expect(saved).toContain(commentary);
+    savedNotes.set(path, saved);
+
+    await page.reload();
+    const status = page.locator('.annotation-anchor-status');
+    await expect(status.getByText(label, { exact: true })).toBeVisible();
+    await expect(status).toHaveAttribute('data-state', state);
+    await expect(status).toHaveAttribute('aria-live', 'polite');
+    const note = page.locator('.note-sheet');
+    await expect(note.locator('blockquote')).toHaveText(quote);
+    await expect(note.getByText(commentary, { exact: true })).toBeVisible();
+    if (state === 'unanchored') {
+      await expect(status).toContainText(
+        'An unambiguous anchor could not be verified in this local copy. The original quote remains in the note.',
+      );
+      const sourceLink = note.getByRole('link', { name: title, exact: true });
+      const viewport = page.viewportSize();
+      if (!viewport) throw new Error('No browser viewport.');
+      for (const width of [320, 375, 414, 768, viewport.width]) {
+        await page.setViewportSize({ width, height: viewport.height });
+        await expect(status).toBeVisible();
+        await expect(sourceLink).toBeVisible();
+        const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+        expect(scrollWidth).toBeLessThanOrEqual(width);
+      }
+      await page.setViewportSize(viewport);
+      await sourceLink.focus();
+      await expect(sourceLink).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect.poll(() => new URL(page.url()).searchParams.get('path')).toBe(sourcePath);
+      await expect(reader.getByText(source, { exact: true })).toBeVisible();
+    }
+  }
+  // A different topic's only matching filename must never stand in for the recorded source.
+  const original = await readWorkspaceFile(page, sourcePath);
+  const decoy = sourcePath.replace('Topics/ai-fundamentals/', 'Topics/other-topic/');
+  expect(decoy).not.toBe(sourcePath);
+  await writeWorkspaceFile(page, decoy, 'Unrelated copy', true);
+  await writeWorkspaceFile(page, sourcePath, null);
+  const noteUrl = new URL(page.url());
+  const link = page.locator('.note-sheet').getByRole('link', { name: title, exact: true });
+  for (const [path, saved] of savedNotes) {
+    noteUrl.searchParams.set('path', path);
+    await page.goto(noteUrl.href);
+    await page.reload();
+    await expect(page.locator('.annotation-anchor-status')).toContainText(
+      'local source is missing',
+    );
+    await link.press('Enter');
+    await expect(page.locator('.mobile-status')).toContainText('local source is missing');
+    await expect(link).toBeFocused();
+    expect(new URL(page.url()).searchParams.get('path')).toBe(path);
+    expect(await readWorkspaceFile(page, path)).toBe(saved);
+  }
+  await writeWorkspaceFile(page, sourcePath, original, true);
+  for (const [path, saved] of savedNotes) {
+    noteUrl.searchParams.set('path', path);
+    await page.goto(noteUrl.href);
+    await page.reload();
+    await link.press('Enter');
+    await expect(reader.getByText(source, { exact: true })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('path')).toBe(sourcePath);
+    expect(await readWorkspaceFile(page, path)).toBe(saved);
+  }
+});
+
 test('legacy claims on a URL reference never appear as quoted evidence', async ({ page }) => {
   await createBrowserWorkspace(page);
   await createTopic(page);
@@ -1506,20 +1626,27 @@ async function readWorkspaceFile(page: Page, path: string): Promise<string> {
   }, path);
 }
 
-/** Replaces one test workspace file through the same OPFS tree the browser adapter uses. */
-async function writeWorkspaceFile(page: Page, path: string, content: string): Promise<void> {
+/** Simulates external edits in the test's OPFS workspace. Null removes the file. */
+async function writeWorkspaceFile(
+  page: Page,
+  path: string,
+  content: string | null,
+  create = false,
+): Promise<void> {
   await page.evaluate(
-    async ({ target, value }) => {
+    async ({ target, value, create }) => {
       const origin = await navigator.storage.getDirectory();
       let directory = await origin.getDirectoryHandle('Dusori');
       const segments = target.split('/');
       const name = segments.pop() as string;
-      for (const segment of segments) directory = await directory.getDirectoryHandle(segment);
-      const writable = await (await directory.getFileHandle(name)).createWritable();
+      for (const segment of segments)
+        directory = await directory.getDirectoryHandle(segment, { create });
+      if (value === null) return directory.removeEntry(name);
+      const writable = await (await directory.getFileHandle(name, { create })).createWritable();
       await writable.write(value);
       await writable.close();
     },
-    { target: path, value: content },
+    { target: path, value: content, create },
   );
 }
 
