@@ -158,6 +158,24 @@ function parseManifest(content: string): SourceManifest {
   }
 }
 
+interface SourceSelector {
+  sha256: string;
+  method?: SourceRecord['method'];
+}
+
+// A URL, paste and file can share a hash. Older callers omit the method, so only
+// accept a unique match across both lists, including on a manifest write retry.
+function selectSource(manifest: SourceManifest, { sha256, method }: SourceSelector) {
+  const matches = (record: SourceRecord) =>
+    record.sha256 === sha256 && (method === undefined || record.method === method);
+  const active = manifest.sources.filter(matches);
+  const removed = (manifest.removedSources ?? []).filter((entry) => matches(entry.record));
+  if (active.length + removed.length > 1) {
+    throw new Error('More than one source matches. Select the specific source from the library.');
+  }
+  return { active: active[0], removed: removed[0] };
+}
+
 export async function readSourceManifest(
   storage: StorageAdapter,
   topicSlug: string,
@@ -207,9 +225,10 @@ export async function addSource(
     const manifestFile = await storage.read(manifestPath);
     if (!manifestFile) throw new Error(`Missing source manifest: ${manifestPath}`);
     const manifest = parseManifest(manifestFile.content);
-    const duplicate = manifest.sources.find(
-      (source) => source.method === input.method && source.sha256 === contentHash,
-    );
+    const { active: duplicate, removed } = selectSource(manifest, {
+      method: input.method,
+      sha256: contentHash,
+    });
     if (duplicate) {
       if (input.method === 'url' && input.content !== undefined && duplicate.path) {
         if (
@@ -305,9 +324,6 @@ export async function addSource(
       return { deduplicated: true, path: duplicate.path ?? path, record: duplicate };
     }
 
-    const removed = (manifest.removedSources ?? []).find(
-      (entry) => entry.record.method === input.method && entry.record.sha256 === contentHash,
-    );
     if (removed) {
       const restoredPath = removed.record.path ?? path;
       if (
@@ -459,7 +475,7 @@ export async function addSource(
  */
 export async function removeSourceFromResearch(
   storage: StorageAdapter,
-  input: { topicSlug: string; sha256: string },
+  input: SourceSelector & { topicSlug: string },
   now = new Date(),
 ): Promise<RemovedSourceResult> {
   const root = topicRoot(input.topicSlug);
@@ -470,16 +486,16 @@ export async function removeSourceFromResearch(
     const manifestFile = await storage.read(manifestPath);
     if (!manifestFile) throw new Error(`Missing source manifest: ${manifestPath}`);
     const manifest = parseManifest(manifestFile.content);
-    const record = manifest.sources.find((source) => source.sha256 === input.sha256);
+    const { active: record } = selectSource(manifest, input);
     if (!record) throw new Error('This source is no longer in the active research library.');
     const nextManifest = SourceManifestSchema.parse({
       ...manifest,
       removedSources: [
-        ...(manifest.removedSources ?? []).filter((entry) => entry.record.sha256 !== record.sha256),
+        ...(manifest.removedSources ?? []),
         { record, removedAt: now.toISOString() },
       ],
       schemaVersion,
-      sources: manifest.sources.filter((source) => source.sha256 !== record.sha256),
+      sources: manifest.sources.filter((source) => source !== record),
       synthesisStaleAt: now.toISOString(),
       synthesisStaleReason: `Source removed from research: ${record.title}`,
     });
@@ -510,7 +526,7 @@ export async function removeSourceFromResearch(
 
 export async function restoreSourceToResearch(
   storage: StorageAdapter,
-  input: { topicSlug: string; sha256: string },
+  input: SourceSelector & { topicSlug: string },
   now = new Date(),
 ): Promise<AddedSource> {
   const root = topicRoot(input.topicSlug);
@@ -521,9 +537,7 @@ export async function restoreSourceToResearch(
     const manifestFile = await storage.read(manifestPath);
     if (!manifestFile) throw new Error(`Missing source manifest: ${manifestPath}`);
     const manifest = parseManifest(manifestFile.content);
-    const removed = (manifest.removedSources ?? []).find(
-      (entry) => entry.record.sha256 === input.sha256,
-    );
+    const { removed } = selectSource(manifest, input);
     if (!removed) throw new Error('This source is no longer available to restore.');
     if (removed.record.path && !(await storage.read(removed.record.path))) {
       throw new Error('The retained source item is missing. Add the source again instead.');
@@ -574,10 +588,9 @@ export async function restoreSourceToResearch(
  */
 export async function updateSourceCitationMetadata(
   storage: StorageAdapter,
-  input: {
+  input: SourceSelector & {
     containerTitle?: string;
     identifierLines: string;
-    sha256: string;
     topicSlug: string;
   },
   now = new Date(),
@@ -596,7 +609,7 @@ export async function updateSourceCitationMetadata(
     const manifestFile = await storage.read(manifestPath);
     if (!manifestFile) throw new Error(`Missing source manifest: ${manifestPath}`);
     const manifest = parseManifest(manifestFile.content);
-    const record = manifest.sources.find((source) => source.sha256 === input.sha256);
+    const { active: record } = selectSource(manifest, input);
     if (!record) throw new Error('This source is no longer in the active research library.');
     const citation = citationMetadataFromManualCorrection(record.citation, {
       capturedAt: now,
@@ -619,9 +632,7 @@ export async function updateSourceCitationMetadata(
     const nextManifest = SourceManifestSchema.parse({
       ...manifest,
       schemaVersion,
-      sources: manifest.sources.map((source) =>
-        source.sha256 === record.sha256 ? nextRecord : source,
-      ),
+      sources: manifest.sources.map((source) => (source === record ? nextRecord : source)),
     });
     try {
       await storage.write(manifestPath, `${JSON.stringify(nextManifest, null, 2)}\n`, {
@@ -668,7 +679,7 @@ export async function recordSourceFetchFailure(
     const manifestFile = await storage.read(manifestPath);
     if (!manifestFile) throw new Error(`Missing source manifest: ${manifestPath}`);
     const manifest = parseManifest(manifestFile.content);
-    const record = manifest.sources.find((source) => source.sha256 === input.sha256);
+    const { active: record } = selectSource(manifest, { sha256: input.sha256, method: 'url' });
     if (!record) throw new Error('This URL reference is no longer in the source library.');
     const nextRecord = SourceRecordSchema.parse({
       ...record,
@@ -681,9 +692,7 @@ export async function recordSourceFetchFailure(
     const nextManifest = SourceManifestSchema.parse({
       ...manifest,
       schemaVersion,
-      sources: manifest.sources.map((source) =>
-        source.sha256 === record.sha256 ? nextRecord : source,
-      ),
+      sources: manifest.sources.map((source) => (source === record ? nextRecord : source)),
     });
     try {
       await storage.write(manifestPath, `${JSON.stringify(nextManifest, null, 2)}\n`, {

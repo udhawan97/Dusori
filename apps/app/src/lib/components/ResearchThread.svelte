@@ -40,6 +40,7 @@
   import { afterUpdate, tick } from 'svelte';
 
   import { wikilinkTarget } from '$lib/markdown';
+  import { sourceKey } from '$lib/source-reading';
   import {
     buildResearchThreadExportBundle,
     researchAnswerRun,
@@ -634,7 +635,7 @@
             support until their text has been read.
           </p>
           <ol class="source-replies" aria-label="Collected research sources">
-            {#each visibleSources as source (source.sha256)}
+            {#each visibleSources as source (sourceKey(source))}
               {@const evidenceState = researchSourceState(source)}
               <li>
                 <div class="source-mark" data-state={evidenceState.label} aria-hidden="true">

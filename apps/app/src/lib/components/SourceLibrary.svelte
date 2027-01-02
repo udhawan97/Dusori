@@ -32,6 +32,7 @@
   import {
     filterSavedSources,
     sourceFilterCounts,
+    sourceKey,
     type SourceShelfFilter,
   } from '$lib/source-reading';
 
@@ -66,10 +67,10 @@
 
   let fetchingSha = '';
   let upgradeError = '';
-  let removingSha = '';
-  let restoringSha = '';
-  let editingCitationSha = '';
-  let savingCitationSha = '';
+  let removingKey = '';
+  let restoringKey = '';
+  let editingCitationKey = '';
+  let savingCitationKey = '';
   let citationIdentifierDraft = '';
   let citationContainerDraft = '';
   const refreshGate = createLatestRequestGate();
@@ -283,11 +284,12 @@
   }
 
   async function removeFromResearch(record: SourceRecord): Promise<void> {
-    if (removingSha || building || pendingResearchReceipt(storage, topicSlug)) return;
-    removingSha = record.sha256;
+    if (removingKey || building || pendingResearchReceipt(storage, topicSlug)) return;
+    removingKey = sourceKey(record);
     clearFeedback();
     try {
       const result = await removeSourceFromResearch(storage, {
+        method: record.method,
         sha256: record.sha256,
         topicSlug,
       });
@@ -315,16 +317,17 @@
     } catch (caught) {
       error = caught instanceof Error ? caught.message : 'This source could not be removed.';
     } finally {
-      removingSha = '';
+      removingKey = '';
     }
   }
 
   async function restoreRemoved(entry: RemovedSource): Promise<void> {
-    if (restoringSha || building || pendingResearchReceipt(storage, topicSlug)) return;
-    restoringSha = entry.record.sha256;
+    if (restoringKey || building || pendingResearchReceipt(storage, topicSlug)) return;
+    restoringKey = sourceKey(entry.record);
     clearFeedback();
     try {
       const result = await restoreSourceToResearch(storage, {
+        method: entry.record.method,
         sha256: entry.record.sha256,
         topicSlug,
       });
@@ -350,29 +353,30 @@
     } catch (caught) {
       error = caught instanceof Error ? caught.message : 'This source could not be restored.';
     } finally {
-      restoringSha = '';
+      restoringKey = '';
     }
   }
 
   function editCitation(record: SourceRecord): void {
     clearFeedback();
-    editingCitationSha = record.sha256;
+    editingCitationKey = sourceKey(record);
     citationIdentifierDraft = citationIdentifierLines(record.citation?.identifiers ?? []);
     citationContainerDraft = record.citation?.containerTitle ?? '';
   }
 
   function cancelCitationEdit(): void {
-    editingCitationSha = '';
+    editingCitationKey = '';
     citationIdentifierDraft = '';
     citationContainerDraft = '';
   }
 
   async function saveCitation(record: SourceRecord): Promise<void> {
-    if (savingCitationSha || building || pendingResearchReceipt(storage, topicSlug)) return;
-    savingCitationSha = record.sha256;
+    if (savingCitationKey || building || pendingResearchReceipt(storage, topicSlug)) return;
+    savingCitationKey = sourceKey(record);
     clearFeedback();
     try {
       const result = await updateSourceCitationMetadata(storage, {
+        method: record.method,
         containerTitle: citationContainerDraft,
         identifierLines: citationIdentifierDraft,
         sha256: record.sha256,
@@ -401,7 +405,7 @@
     } catch (caught) {
       error = caught instanceof Error ? caught.message : 'The citation details could not be saved.';
     } finally {
-      savingCitationSha = '';
+      savingCitationKey = '';
     }
   }
 
@@ -545,7 +549,7 @@
   }
 
   async function buildFromLocalText(): Promise<void> {
-    if (building || saving || fetchingSha || removingSha || restoringSha || savingCitationSha)
+    if (building || saving || fetchingSha || removingKey || restoringKey || savingCitationKey)
       return;
     building = true;
     clearFeedback();
@@ -717,7 +721,7 @@
         disabled={loading ||
           saving ||
           building ||
-          Boolean(fetchingSha || removingSha || restoringSha || savingCitationSha)}
+          Boolean(fetchingSha || removingKey || restoringKey || savingCitationKey)}
         onclick={() => void buildFromLocalText()}
         >{building ? 'Building from local text…' : 'Build brief from local text'}</button
       >
@@ -811,7 +815,8 @@
             <span>{group.sources.length}</span>
           </header>
           <div class="source-list" role="list" aria-labelledby={`source-group-${group.id}`}>
-            {#each group.sources as source (source.sha256)}
+            {#each group.sources as source (sourceKey(source))}
+              {@const key = sourceKey(source)}
               <article role="listitem">
                 {#if source.path}
                   <button class="source-title" onclick={() => onOpenSource(source.path!)}>
@@ -840,7 +845,7 @@
                     {source.citation.containerTitle}
                   </p>
                 {/if}
-                {#if editingCitationSha === source.sha256}
+                {#if editingCitationKey === key}
                   <form
                     class="citation-editor"
                     aria-label={`Edit citation for ${source.title}`}
@@ -849,38 +854,37 @@
                       void saveCitation(source);
                     }}
                   >
-                    <label for={`citation-identifiers-${source.sha256}`}>Citation identifiers</label
-                    >
+                    <label for={`citation-identifiers-${key}`}>Citation identifiers</label>
                     <textarea
-                      id={`citation-identifiers-${source.sha256}`}
+                      id={`citation-identifiers-${key}`}
                       bind:value={citationIdentifierDraft}
                       maxlength="4000"
                       required
-                      disabled={Boolean(savingCitationSha)}
-                      aria-describedby={`citation-identifiers-help-${source.sha256}`}></textarea>
-                    <p class="field-help" id={`citation-identifiers-help-${source.sha256}`}>
+                      disabled={Boolean(savingCitationKey)}
+                      aria-describedby={`citation-identifiers-help-${key}`}></textarea>
+                    <p class="field-help" id={`citation-identifiers-help-${key}`}>
                       One per line as scheme: value. DOI, ISBN, arXiv, PMID, PMCID, OpenAlex, and
                       Open Library are supported. Validation is local; Dusori makes no lookup.
                     </p>
-                    <label for={`citation-container-${source.sha256}`}
+                    <label for={`citation-container-${key}`}
                       >Journal or collection <span class="optional">optional</span></label
                     >
                     <input
-                      id={`citation-container-${source.sha256}`}
+                      id={`citation-container-${key}`}
                       bind:value={citationContainerDraft}
                       maxlength="200"
-                      disabled={Boolean(savingCitationSha)}
+                      disabled={Boolean(savingCitationKey)}
                     />
                     <div class="citation-actions">
                       <button
                         type="submit"
-                        disabled={Boolean(savingCitationSha) || building || receiptPending}
+                        disabled={Boolean(savingCitationKey) || building || receiptPending}
                       >
-                        {savingCitationSha === source.sha256 ? 'Saving citation…' : 'Save citation'}
+                        {savingCitationKey === key ? 'Saving citation…' : 'Save citation'}
                       </button>
                       <button
                         type="button"
-                        disabled={Boolean(savingCitationSha)}
+                        disabled={Boolean(savingCitationKey)}
                         onclick={cancelCitationEdit}>Cancel</button
                       >
                     </div>
@@ -889,7 +893,7 @@
                   <button
                     class="edit-citation"
                     type="button"
-                    disabled={Boolean(savingCitationSha) || saving || building || receiptPending}
+                    disabled={Boolean(savingCitationKey) || saving || building || receiptPending}
                     onclick={() => editCitation(source)}
                   >
                     {source.citation ? 'Edit citation' : 'Add citation details'}
@@ -918,11 +922,11 @@
                 {/if}
                 <button
                   class="remove-source"
-                  disabled={Boolean(removingSha) || saving || building || receiptPending}
+                  disabled={Boolean(removingKey) || saving || building || receiptPending}
                   onclick={() => void removeFromResearch(source)}
                 >
                   <Trash2 aria-hidden="true" size={15} />
-                  {removingSha === source.sha256 ? 'Removing…' : 'Remove from research'}
+                  {removingKey === key ? 'Removing…' : 'Remove from research'}
                 </button>
               </article>
             {/each}
@@ -949,15 +953,15 @@
         files stay in this workspace so Restore still works after a relaunch.
       </p>
       <ul>
-        {#each removedSources as entry (entry.record.sha256)}
+        {#each removedSources as entry (sourceKey(entry.record))}
           <li>
-            <span>{entry.record.title}</span>
+            <span>{entry.record.title} · {methodLabel(entry.record)}</span>
             <button
-              disabled={Boolean(restoringSha) || building || receiptPending}
+              disabled={Boolean(restoringKey) || building || receiptPending}
               onclick={() => void restoreRemoved(entry)}
             >
               <RotateCcw aria-hidden="true" size={15} />
-              {restoringSha === entry.record.sha256 ? 'Restoring…' : 'Restore'}
+              {restoringKey === sourceKey(entry.record) ? 'Restoring…' : 'Restore'}
             </button>
           </li>
         {/each}

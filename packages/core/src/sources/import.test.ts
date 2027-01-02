@@ -401,6 +401,90 @@ describe('local source library', () => {
     expect((await storage.read(first.updatePath!))?.content).toBe(updateBefore);
   });
 
+  it('keeps same-content imports separate through edits, removal and reverse restore', async () => {
+    const storage = await topicStorage();
+    const topicSlug = 'ai-fundamentals';
+    const content = 'Applications close on May 1.';
+    const paste = await addSource(
+      storage,
+      { method: 'paste', title: 'May notice', content, topicSlug },
+      now,
+    );
+    const file = await addSource(
+      storage,
+      {
+        method: 'file',
+        title: 'May bulletin',
+        mediaType: 'text/plain',
+        originalName: 'notice.txt',
+        content,
+        topicSlug,
+      },
+      now,
+    );
+    const legacy = { topicSlug, sha256: paste.record.sha256 };
+    const selectFile = { ...legacy, method: file.record.method };
+    const selectPaste = { ...legacy, method: paste.record.method };
+    const before = await storage.read(manifestPath);
+    await expect(removeSourceFromResearch(storage, legacy, now)).rejects.toThrow(/more than one/i);
+    expect(await storage.read(manifestPath)).toEqual(before);
+
+    const edited = await updateSourceCitationMetadata(
+      storage,
+      {
+        ...selectFile,
+        identifierLines: 'DOI: 10.5555/notice.2026',
+        containerTitle: 'Grant handbook',
+      },
+      now,
+    );
+    expect(edited.record.path).toBe(file.path);
+    const removed = await removeSourceFromResearch(storage, selectFile, now);
+    expect(removed.record).toEqual(edited.record);
+    expect((await readSourceManifest(storage, topicSlug, now)).sources).toEqual([paste.record]);
+    await expect(removeSourceFromResearch(storage, selectFile, now)).rejects.toThrow(/no longer/);
+    await removeSourceFromResearch(storage, selectPaste, now);
+    const bothRemoved = await storage.read(manifestPath);
+    await expect(restoreSourceToResearch(storage, legacy, now)).rejects.toThrow(/more than one/i);
+    expect(await storage.read(manifestPath)).toEqual(bothRemoved);
+    await restoreSourceToResearch(storage, selectPaste, now);
+    await restoreSourceToResearch(storage, selectFile, now);
+    const restored = await readSourceManifest(storage, topicSlug, now);
+    expect(restored.sources).toEqual([paste.record, edited.record]);
+    expect(restored.removedSources).toEqual([]);
+    for (const { path } of [paste, file]) expect((await storage.read(path))?.content).toBe(content);
+  });
+
+  it('records fetch failures only on the URL when its address was also pasted', async () => {
+    const storage = await topicStorage();
+    const topicSlug = 'ai-fundamentals';
+    const url = 'https://example.org/grants';
+    const paste = await addSource(
+      storage,
+      { method: 'paste', title: 'Address', content: url, topicSlug },
+      now,
+    );
+    const page = await addSource(
+      storage,
+      { method: 'url', title: 'Reference', url, topicSlug },
+      now,
+    );
+    await recordSourceFetchFailure(
+      storage,
+      {
+        topicSlug,
+        sha256: page.record.sha256,
+        state: 'blocked',
+        message: 'Unavailable',
+      },
+      now,
+    );
+    expect((await readSourceManifest(storage, topicSlug, now)).sources).toEqual([
+      paste.record,
+      expect.objectContaining({ method: 'url', fetchState: 'blocked' }),
+    ]);
+  });
+
   it('removes a source from active research without deleting its item and restores after reload', async () => {
     const storage = await topicStorage();
     const added = await addSource(
