@@ -8,6 +8,34 @@ import { buildWorkspaceGraph, resolveWikilink } from './workspace-graph.js';
 const now = new Date('2026-07-20T12:00:00.000Z');
 
 describe('portable workspace graph', () => {
+  it('keeps a shared source file on the Map while either import is active', async () => {
+    const storage = new MemoryStorageAdapter();
+    await createWorkspace(storage, 'Dusori', now);
+    await createTopic(storage, 'AI Fundamentals', now);
+    const source = { topicSlug: 'ai-fundamentals', title: 'Notice', content: 'Grant deadline.' };
+    const paste = await addSource(storage, { ...source, method: 'paste' }, now);
+    const file = await addSource(
+      storage,
+      {
+        ...source,
+        method: 'file',
+        originalName: 'notice.txt',
+        mediaType: 'text/plain',
+      },
+      now,
+    );
+    expect(file.path).toBe(paste.path);
+    const selector = { topicSlug: source.topicSlug, sha256: file.record.sha256 };
+    await removeSourceFromResearch(storage, { ...selector, method: 'file' }, now);
+    expect(
+      (await buildWorkspaceGraph(storage)).nodes.some((node) => node.path === paste.path),
+    ).toBe(true);
+    await removeSourceFromResearch(storage, { ...selector, method: 'paste' }, now);
+    expect(
+      (await buildWorkspaceGraph(storage)).nodes.some((node) => node.path === paste.path),
+    ).toBe(false);
+  });
+
   it('maps files, topic containment, and Obsidian wikilinks without a graph database', async () => {
     const storage = new MemoryStorageAdapter();
     await createWorkspace(storage, 'Dusori', now);

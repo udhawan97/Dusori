@@ -196,7 +196,10 @@ export async function buildWorkspaceGraph(storage: StorageAdapter): Promise<Work
     .filter((entry) => entry.kind === 'file' && /\.(?:md|txt)$/iu.test(entry.path))
     .map((entry) => entry.path)
     .sort((left, right) => left.localeCompare(right));
-  const paths = allDocumentPaths.filter((path) => !removedSourcePaths.has(path));
+  // Imports with identical titles and contents can share a file.
+  const paths = allDocumentPaths.filter(
+    (path) => sourceTitlesByPath.has(path) || !removedSourcePaths.has(path),
+  );
   const contentByPath = new Map<string, string>();
   const nodes: WorkspaceGraphNode[] = [];
 

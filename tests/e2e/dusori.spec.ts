@@ -1861,6 +1861,72 @@ test('shows unresolved links and backlinks from the same local graph', async ({ 
   await expectNoSeriousA11yViolations(page);
 });
 
+test('removes and restores the same text from paste and file independently', async ({ page }) => {
+  await createBrowserWorkspace(page);
+  await createTopic(page);
+  const may = 'Applications close on May 1.';
+  const june = 'Applications close on June 1.';
+  const shelf = page.locator('.source-list [role="listitem"]');
+  const active = (title: string) => shelf.filter({ hasText: title });
+  for (const [title, method, content] of [
+    ['May notice', 'paste', may],
+    ['June revision', 'paste', june],
+    ['May bulletin', 'file', may],
+  ] as const) {
+    await openSources(page);
+    await page.getByLabel('Source type').selectOption(method);
+    await page.getByLabel('Source title').fill(title);
+    if (method === 'file') {
+      await page.getByRole('button', { name: 'Choose a local file' }).setInputFiles({
+        buffer: Buffer.from(content),
+        mimeType: 'text/plain',
+        name: 'bulletin.txt',
+      });
+    } else {
+      await page.getByLabel('Source text').fill(content);
+    }
+    await page.getByRole('button', { name: 'Save source' }).click();
+    await expect(page.getByLabel('Source title')).toBeHidden();
+    await expect(active(title)).toBeVisible();
+  }
+  const manifest = JSON.parse(
+    await readWorkspaceFile(page, 'Topics/ai-fundamentals/Sources/manifest.json'),
+  ) as { sources: { title: string; path: string }[] };
+  expect(new Set(manifest.sources.map((source) => source.path)).size).toBe(3);
+
+  const removed = page.locator('details.removed-sources');
+  for (const titles of [['May bulletin'], ['May notice', 'May bulletin']]) {
+    for (const title of titles) {
+      await active(title).getByRole('button', { name: 'Remove from research' }).click();
+      await expect(active(title)).toHaveCount(0);
+      await expect(
+        active('June revision').getByRole('button', { name: 'Remove from research' }),
+      ).toBeEnabled();
+    }
+    await page.reload();
+    await expect(shelf).toHaveCount(3 - titles.length);
+    await expect(active('June revision')).toBeVisible();
+    if (titles.length === 1) await expect(active('May notice')).toBeVisible();
+    await removed.locator('summary').click();
+    for (const title of titles.reverse()) {
+      const item = removed.getByRole('listitem').filter({ hasText: title });
+      await item.getByRole('button', { name: 'Restore' }).click();
+      await expect(active(title)).toBeVisible();
+    }
+    await expect(removed).toHaveCount(0);
+    await expect(shelf).toHaveCount(3);
+  }
+
+  for (const { title, path } of manifest.sources) {
+    await openSources(page);
+    await active(title).getByRole('button', { name: title, exact: true }).click();
+    await expect(page.locator('#reading-room-title')).toHaveText(title);
+    expect(new URL(page.url()).searchParams.get('path')).toBe(path);
+    expect(await readWorkspaceFile(page, path)).toBe(title === 'June revision' ? june : may);
+  }
+  expect(await page.pageErrors()).toEqual([]);
+});
+
 test('source library stores pasted text and URL references without remote fetching', async ({
   page,
 }) => {

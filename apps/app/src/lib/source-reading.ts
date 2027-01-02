@@ -55,6 +55,10 @@ export const sourceTextNormalizationVersion = 'dusori-source-text-v1' as const;
 const locatorContextCharacters = 120;
 const pageMarker = /<!--\s*dusori-page:(\d+)\s+label:([^\s>]+)\s*-->/gu;
 
+export function sourceKey(record: SourceRecord): string {
+  return `${record.method}-${record.sha256}`;
+}
+
 export function sourceEvidenceState(source: SourceRecord): 'read' | 'readable' | 'reference' {
   if (source.method !== 'url') return 'read';
   return source.readState ?? 'reference';
