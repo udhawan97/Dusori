@@ -4405,7 +4405,10 @@ test.describe('companion flows', () => {
       'weigh the other tokens',
     );
     expect(fetchCalls).toEqual(['']);
-    const manifest = await readWorkspaceFile(page, 'Topics/ai-fundamentals/Sources/manifest.json');
+    const manifest = await waitForWorkspaceFile(
+      page,
+      'Topics/ai-fundamentals/Sources/manifest.json',
+    );
     expect(manifest).toContain('page-extract');
     const synthesis = await waitForWorkspaceFile(page, 'Topics/ai-fundamentals/Synthesis.md');
     expect(synthesis).toContain('Attention paper');
